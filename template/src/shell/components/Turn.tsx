@@ -366,14 +366,41 @@ function ProcessRowView({
     >
       <ToolBody row={row} />
     </Row>
-    {cancelId === undefined ? null : (
-      <div className="row-actions">
-        <button type="button" className="row-stop" onClick={() => onCancelTool?.(cancelId)}>
-          停止这次调用
-        </button>
-      </div>
+    {onCancelTool === undefined || cancelId === undefined ? null : (
+      <StopButton toolCallId={cancelId} onCancelTool={onCancelTool} />
     )}
     </>
+  );
+}
+
+const STOP_REVEAL_MS = 3000;
+
+/**
+ * The per-call stop control appears only after the call has run long enough
+ * to be worth stopping. It unmounts with the call, so its timer is cleared
+ * before an already-finished call can flash the button.
+ */
+function StopButton({
+  toolCallId,
+  onCancelTool
+}: {
+  toolCallId: string;
+  onCancelTool: (toolCallId: string) => void;
+}) {
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), STOP_REVEAL_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  if (!visible) return null;
+  return (
+    <div className="row-actions">
+      <button type="button" className="row-stop" onClick={() => onCancelTool(toolCallId)}>
+        停止这次调用
+      </button>
+    </div>
   );
 }
 
