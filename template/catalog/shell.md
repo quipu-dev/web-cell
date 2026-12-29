@@ -6,4 +6,4 @@ description: 对话面板外壳：浮球、面板、转录、会话、任务、�
 
 边界：shell 只能导入 `react`、`react-dom`、`react-markdown`、`remark-gfm`、已安装的依赖（`deps.json` 里的包名）与 `src/shell/` 内部；`shell.css` 只消费 `src/ui/tokens.css` 的变量，不定义 `:root` 或自己的变量。
 
-设置页里的「端口」「重启进程」是宿主进程概念，在浏览器 cell 里分别报错与重映射为重新加载 cell。
+设置页按浏览器语境写：「运行」一节只有重建并热替换与失败上限，没有端口与进程重启；文案用「机器默认」而不是宿主文件路径。

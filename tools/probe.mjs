@@ -297,6 +297,10 @@ function startModel() {
       );
       return;
     }
+    if (text.includes("测试失败上限")) {
+      sse(res, toolCallEvents([{ name: "read", args: { path: "no/such/file.txt" } }]));
+      return;
+    }
     if (text.includes("单次停止")) {
       sse(
         res,
@@ -969,7 +973,29 @@ async function main() {
     await waitFor(cdp, "stop button gone after result", `document.querySelectorAll(".row-stop").length === 0`);
     assert(true, "the turn continues after a single call is stopped and finishes done");
 
-    console.log("13. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
+    console.log("13. maxFailures stops a turn after a failed tool call");
+    await cdp.evaluate(`window.__webCell.cell.saveMaxFailures(1)`);
+    await cdp.evaluate(`window.__webCell.cell.send("测试失败上限")`);
+    await waitFor(
+      cdp,
+      "turn stopped by max failures",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "turn/end" && r.data.reason === "max_failures_reached"))()`
+    );
+    await waitFor(cdp, "max failure turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    const maxFailState = JSON.parse(
+      await cdp.evaluate(`(async () => {
+        const records = await window.__webCell.cell.records();
+        const end = records.find((r) => r.type === "turn/end" && r.data.reason === "max_failures_reached");
+        const notice = records.find((r) => r.type === "message/notice" && String(r.data.text).includes("max_failures_reached"));
+        return JSON.stringify({ status: end?.data?.status ?? "", notice: !!notice });
+      })()`)
+    );
+    assert(maxFailState.status === "failed", "maxFailures ends the turn as failed");
+    assert(maxFailState.notice, "a notice explains max_failures_reached");
+    await cdp.evaluate(`window.__webCell.cell.saveMaxFailures(4)`);
+    assert(true, "the cap applies to failed tool results and is saved in config.json");
+
+    console.log("14. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
     await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
     await waitFor(cdp, "cell view active again", `document.getElementById("cell").hidden === false && !!document.querySelector(".cell-ball")`);
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });

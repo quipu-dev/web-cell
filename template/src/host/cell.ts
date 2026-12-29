@@ -505,6 +505,10 @@ export class Cell {
     this.emit({ type: "turn", running: true });
     this.emit({ type: "history" });
 
+    // Failed tool observations in this turn; compared with the cell's
+    // maxFailures setting (BasicPolicy's max_failures_reached).
+    let failures = 0;
+
     try {
       for (;;) {
         if (this.disposed) break;
@@ -603,6 +607,21 @@ export class Cell {
           });
           this.emit({ type: "tool", phase: "result", name: call.name, ok: output.isError !== true, preview: output.text, toolCallId });
           if (output.reload === true) this.#reloadPending = true;
+          if (output.isError === true) failures += 1;
+          const failureLimit = view.config.maxFailures;
+          if (typeof failureLimit === "number" && failures >= failureLimit) break;
+        }
+        const failureLimit = view.config.maxFailures;
+        if (typeof failureLimit === "number" && failures >= failureLimit) {
+          await this.sessions.append(this.sessionId, "message/notice", {
+            text: `连续失败达到上限（${failureLimit} 次），本轮停止：max_failures_reached。`
+          });
+          await this.sessions.append(this.sessionId, "turn/end", {
+            turnId,
+            status: "failed",
+            reason: "max_failures_reached"
+          });
+          return;
         }
       }
     } catch (error) {

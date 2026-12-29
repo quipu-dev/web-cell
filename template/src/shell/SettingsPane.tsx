@@ -21,9 +21,7 @@ type Scope = "cell" | "machine" | "host";
  * sessionStorage keeps it per tab; a clean form stores nothing.
  */
 const DRAFT_KEY = "cell.settings.draft";
-const PORT_KEY = "cell.settings.port";
 type StoredDraft = { profile?: ModelProfile; touched: boolean };
-type StoredPort = { value: string; edited: boolean };
 
 function readStored<T>(key: string, fallback: T): T {
   try {
@@ -119,10 +117,8 @@ export function SettingsPane({
   onSave,
   onFollowDefault,
   onSaveDefaults,
-  onSavePort,
   onSaveMaxFailures,
   onApply,
-  onRestart,
   autoUpdate,
   onAutoUpdate
 }: {
@@ -133,11 +129,8 @@ export function SettingsPane({
   onSave: (profile: ModelProfile) => Promise<ModelProfile>;
   onFollowDefault: () => Promise<ModelProfile>;
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
-  onSavePort: (port: number) => Promise<number>;
   onSaveMaxFailures: (maxFailures: number | "off") => Promise<number | "off">;
   onApply: () => Promise<{ ok: boolean; revision?: number; log?: string }>;
-  /** Ask the launcher for a new process; interrupts every session and continues none. */
-  onRestart: () => Promise<{ ok: boolean; restarting?: boolean; interrupted?: number }>;
   /** Whether a rebuilt page swaps itself in without waiting for a click. */
   autoUpdate: boolean;
   onAutoUpdate: (value: boolean) => void;
@@ -156,15 +149,9 @@ export function SettingsPane({
   const [applying, setApplying] = useState(false);
   const draftRef = useRef<ModelProfile | undefined>(undefined);
   draftRef.current = draft;
-  const [restoredPort] = useState<StoredPort>(() =>
-    readStored<StoredPort>(PORT_KEY, { value: "", edited: false })
-  );
-  const [portDraft, setPortDraft] = useState(restoredPort.value);
-  const [portEdited, setPortEdited] = useState(restoredPort.edited);
   const [notices, setNotices] = useState<Partial<Record<Scope, Notice>>>({});
   /** A destructive action asks in place, twice, instead of a native dialog. */
-  const [confirming, setConfirming] = useState<"default" | "follow" | "restart" | undefined>(undefined);
-  const [restarting, setRestarting] = useState(false);
+  const [confirming, setConfirming] = useState<"default" | "follow" | undefined>(undefined);
 
   const note = (scope: Scope, notice: Notice | undefined): void => {
     setNotices((current) => ({ ...current, [scope]: notice }));
@@ -178,16 +165,6 @@ export function SettingsPane({
   useEffect(() => {
     writeStored(DRAFT_KEY, touched && draft !== undefined ? { profile: draft, touched: true } : { touched: false });
   }, [draft, touched]);
-
-  useEffect(() => {
-    const current = config?.port ?? config?.actualPort;
-    if (current === undefined || portEdited) return;
-    setPortDraft(String(current));
-  }, [config?.port, config?.actualPort, portEdited]);
-
-  useEffect(() => {
-    writeStored(PORT_KEY, { value: portDraft, edited: portEdited });
-  }, [portDraft, portEdited]);
 
   useEffect(() => {
     if (config === undefined || failureEdited) return;
@@ -302,7 +279,7 @@ export function SettingsPane({
       setDraft(next);
       setTouched(false);
       note("machine", undefined);
-      note("cell", { text: "已恢复跟随本机默认", tone: "ok" });
+      note("cell", { text: "已恢复跟随机器默认", tone: "ok" });
     } catch (error) {
       note("machine", { text: messageOf(error), tone: "warn" });
     }
@@ -311,14 +288,14 @@ export function SettingsPane({
   const setAsDefault = async (): Promise<void> => {
     if (draft === undefined || activeProvider === undefined || activeModel === undefined) return;
     setConfirming(undefined);
-    note("machine", { text: "写入本机默认…", tone: "muted" });
+    note("machine", { text: "写入机器默认…", tone: "muted" });
     try {
       await onSaveDefaults({
         provider: draft.provider,
         model: draft.model,
         thinkingLevel: thinkingStopOf(draft)
       });
-      note("machine", { text: "已设为本机默认", tone: "ok" });
+      note("machine", { text: "已设为机器默认", tone: "ok" });
     } catch (error) {
       note("machine", { text: messageOf(error), tone: "warn" });
     }
@@ -349,24 +326,6 @@ export function SettingsPane({
     }
   };
 
-  // A new process, not a hot swap: the launcher restarts the entry (exit 75),
-  // every running turn is interrupted without automatic continuation, and the
-  // page learns about it from the boot id changing.
-  const restart = async (): Promise<void> => {
-    if (restarting) return;
-    setConfirming(undefined);
-    setRestarting(true);
-    note("host", { text: "正在重启进程…", tone: "muted" });
-    try {
-      await onRestart();
-      note("host", { text: "已请求重启；新进程回来后刷新这一页", tone: "ok" });
-    } catch (error) {
-      note("host", { text: messageOf(error), tone: "warn" });
-    } finally {
-      setRestarting(false);
-    }
-  };
-
   const savedFailures = config?.maxFailures ?? 4;
   const failureNumber = Number(failureCount);
   const failureValid =
@@ -374,11 +333,8 @@ export function SettingsPane({
   const failureSetting: number | "off" = failureMode === "off" ? "off" : failureNumber;
   const failureChanged = failureValid && failureSetting !== savedFailures;
 
-  const portNumber = Number(portDraft);
-  const portValid = Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535;
-  const portChanged = portValid && portNumber !== config?.port;
-  const hostValid = portValid && failureValid;
-  const hostChanged = portChanged || failureChanged;
+  const hostValid = failureValid;
+  const hostChanged = failureChanged;
 
   const saveHost = async (): Promise<void> => {
     if (savingHost || !hostValid || !hostChanged) return;
@@ -386,12 +342,6 @@ export function SettingsPane({
     note("host", { text: "保存中…", tone: "muted" });
     try {
       const saved: string[] = [];
-      if (portChanged) {
-        const port = await onSavePort(portNumber);
-        setPortDraft(String(port));
-        setPortEdited(false);
-        saved.push(`端口 ${port}`);
-      }
       if (failureChanged) {
         const next = await onSaveMaxFailures(failureSetting);
         setFailureMode(next === "off" ? "off" : "on");
@@ -408,16 +358,12 @@ export function SettingsPane({
   };
 
   const hostHint: Notice =
-    confirming === "restart"
-      ? { text: "确认重启？所有会话会被打断，不会自动续跑，回合可手动继续。", tone: "warn" }
-      : (notices.host ??
-        (!portValid
-          ? { text: "端口要是 1…65535 的整数。", tone: "warn" }
-          : !failureValid
-            ? { text: "失败上限要是正整数。", tone: "warn" }
-            : hostChanged
-              ? { text: "保存后端口立即切换，失败上限下一轮生效。", tone: "muted" }
-              : { text: "热替换只换代码，不打断会话；重启换新进程，打断所有会话且不自动续跑。", tone: "muted" }));
+    notices.host ??
+    (!failureValid
+      ? { text: "失败上限要是正整数。", tone: "warn" }
+      : hostChanged
+        ? { text: "保存后下一轮生效。", tone: "muted" }
+        : { text: "热替换只换代码，不打断会话；刷新页面会重新加载这个浏览器 cell。", tone: "muted" });
 
   const profile = draft;
   const defaults = config?.defaults;
@@ -425,7 +371,7 @@ export function SettingsPane({
   const fallback =
     defaults === undefined
       ? "官方端点"
-      : `本机默认（${defaults.provider} 的 ${defaults.model}，思考 ${thinkingStopLabel(defaults.thinkingLevel)}）`;
+      : `机器默认（${defaults.provider} 的 ${defaults.model}，思考 ${thinkingStopLabel(defaults.thinkingLevel)}）`;
   /** Omitted means the runtime assumes images work; the switch shows that. */
   const acceptsImages = profile?.inputModalities?.includes("image") ?? true;
   const keyStale =
@@ -476,7 +422,7 @@ export function SettingsPane({
               {source === "cell" ? null : (
                 <p className="cell-state">
                   <span className="cell-state-key">生效</span>
-                  {source === "code" ? "代码默认的官方端点（本机也没有默认）" : "本机默认（本 cell 没有固定）"}
+                  {source === "code" ? "代码默认的官方端点（机器也没有默认）" : "机器默认（本 cell 没有固定）"}
                 </p>
               )}
 
@@ -527,7 +473,7 @@ export function SettingsPane({
               <p className={config?.key.status === "missing" ? "cell-note cell-note-warn" : "cell-note"}>
                 {config?.key.status === "configured"
                   ? `密钥 ${config.key.name ?? ""} · ${keySourceLabel(config.key.source)} · 已配置`
-                  : config?.key.message ?? "缺少密钥；写入 ~/.config/softlet/credentials.env"}
+                  : config?.key.message ?? "缺少密钥；在主页「机器配置」的 credentials.env 里配置"}
                 {keyStale ? "（保存后按新的变量名解析）" : ""}
               </p>
 
@@ -720,7 +666,7 @@ export function SettingsPane({
                       className="cell-button"
                       onClick={() => setConfirming("follow")}
                     >
-                      删除固定，跟随本机…
+                      删除固定，跟随机器…
                     </button>
                   ) : null}
                   <Status notice={notices.cell} />
@@ -735,7 +681,7 @@ export function SettingsPane({
                   <div className="cell-scope-actions">
                     <span className="cell-note">
                       {activeProvider === undefined || activeModel === undefined
-                        ? "只有 models.json 里的服务/模型能写成本机默认。"
+                        ? "只有 models.json 里的服务/模型能写成机器默认。"
                         : `写 ${activeProvider.name ?? activeProvider.id} 的 ${profile.model}（思考 ${thinkingStopLabel(stop)}）？会影响所有没固定模型的 cell。`}
                     </span>
                     <button
@@ -757,7 +703,7 @@ export function SettingsPane({
                       className="cell-button"
                       onClick={() => setConfirming("default")}
                     >
-                      写成本机默认…
+                      写成机器默认…
                     </button>
                     <Status notice={notices.machine} />
                   </div>
@@ -819,8 +765,8 @@ export function SettingsPane({
 
         <section className="cell-scope">
           <h2 className="cell-scope-head">
-            <span className="cell-scope-name">宿主</span>
-            <span className="cell-scope-file">这个进程</span>
+            <span className="cell-scope-name">运行</span>
+            <span className="cell-scope-file">这个浏览器 cell</span>
           </h2>
 
           <div className="cell-field">
@@ -875,25 +821,6 @@ export function SettingsPane({
             </p>
           </div>
 
-          <div className="cell-port-row">
-            <label className="cell-field">
-              <span>端口</span>
-              <input
-                aria-label="启动端口"
-                type="number"
-                min={1}
-                max={65535}
-                step={1}
-                placeholder="自动"
-                value={portDraft}
-                onChange={(event) => {
-                  setPortDraft(event.target.value);
-                  setPortEdited(true);
-                  note("host", undefined);
-                }}
-              />
-            </label>
-          </div>
           <div className="cell-scope-actions">
             <button
               type="button"
@@ -913,29 +840,6 @@ export function SettingsPane({
             >
               {applying ? "热替换中…" : "重建并热替换"}
             </button>
-            {confirming === "restart" ? (
-              <>
-                <button
-                  type="button"
-                  className="cell-button cell-button-primary"
-                  onClick={() => void restart()}
-                >
-                  确认重启
-                </button>
-                <button type="button" className="cell-button" onClick={() => setConfirming(undefined)}>
-                  取消
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="cell-button"
-                onClick={() => setConfirming("restart")}
-                disabled={applying || restarting}
-              >
-                {restarting ? "重启中…" : "重启进程"}
-              </button>
-            )}
           </div>
           {/* One fixed line at the bottom of the scope: the hint explains what
               the buttons do, and a run's notice replaces it without the

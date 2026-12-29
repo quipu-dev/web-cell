@@ -186,9 +186,6 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
     });
     await refreshConfig();
   };
-  const savePort = async (_port: number): Promise<number> => {
-    throw new Error("浏览器 cell 没有端口");
-  };
   const saveMaxFailures = async (value: number | "off"): Promise<number | "off"> => {
     const saved = await cell.saveMaxFailures(value);
     await refreshConfig();
@@ -198,12 +195,6 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
     const result = await cell.applyNow();
     if (result.isError === true) throw new Error(result.text);
     return { ok: true, log: result.text };
-  };
-  const restart = async (): Promise<{ ok: boolean; restarting?: boolean; interrupted?: number }> => {
-    const built = await ctx.buildSource();
-    if (!built.ok) throw new Error(built.log);
-    ctx.requestReload();
-    return { ok: true, restarting: true };
   };
 
   const status = useMemo(() => hostStatus({ connected: true, now: Date.now() }), []);
@@ -286,10 +277,8 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
         onSaveModel={saveModel}
         onFollowDefault={followDefault}
         onSaveDefaults={saveDefaults}
-        onSavePort={savePort}
         onSaveMaxFailures={saveMaxFailures}
         onApply={apply}
-        onRestart={restart}
       />
     </div>
   );
