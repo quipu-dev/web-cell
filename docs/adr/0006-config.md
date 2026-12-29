@@ -13,7 +13,7 @@
 1. 机器级配置放 OPFS `config/` 的四个文本文件：`AGENTS.md`、`models.json`、`settings.json`、
    `credentials.env`。主页「机器配置」提供快速设置、逐文件编辑与语义检查提示；密钥只认
    `credentials.env`，不进细胞目录、导出包或 tracked 文件。
-2. 细胞级 `cells/<id>/config.json` 存可选完整 `model` pin 与 `maxFailures`；`config.json` 不随导出包走。
+2. 细胞级 `cells/<id>/config.json` 存可选完整 `model` pin 与 `maxFailures`（整包 zip 导出见 ADR-0007）。
 3. 解析顺序：代码默认（官方端点）← 机器默认 ← 细胞 pin。`settings.json` 选不到或 pin 不完整/无效时
    fail closed（`Config.error` 非空，回合不发请求），不回落官方端点。
 4. `maxFailures` 真正生效：每回合统计 `isError` 的工具结果，累计达到上限（正整数；`"off"` 关闭；

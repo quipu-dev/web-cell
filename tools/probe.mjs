@@ -1010,6 +1010,70 @@ async function main() {
     await cdp.evaluate(`window.__webCell.cell.saveMaxFailures(4)`);
     assert(true, "the cap applies to failed tool results and is saved in config.json");
 
+    console.log("13b. zip export bundles the whole cell folder and import restores it");
+    const zipCheck = JSON.parse(
+      await cdp.evaluate(`(async () => {
+        const original = ${JSON.stringify(cellId)};
+        const blob = await window.__softlet.exportCell(original, "probe");
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        if (!(bytes[0] === 0x50 && bytes[1] === 0x4b)) return JSON.stringify({ zipMagic: false });
+        const file = new File([bytes], "probe.webcell.zip", { type: "application/zip" });
+        const newId = await window.__softlet.importCell(file);
+        const root = await navigator.storage.getDirectory();
+        const cells = await root.getDirectoryHandle("cells");
+        const dir = await cells.getDirectoryHandle(newId);
+        const agent = JSON.parse(await (await (await dir.getFileHandle("agent.json")).getFile()).text());
+        let stage = false;
+        try {
+          const src = await dir.getDirectoryHandle("src");
+          const stageDir = await src.getDirectoryHandle("stage");
+          stage = (await (await (await stageDir.getFileHandle("App.tsx")).getFile()).text()).length > 0;
+        } catch {}
+        let configPresent = false;
+        try {
+          configPresent = (await (await (await dir.getFileHandle("config.json")).getFile()).text()).length > 0;
+        } catch {}
+        let attachmentSize = -1;
+        try {
+          const data = await dir.getDirectoryHandle("data");
+          const attachments = await data.getDirectoryHandle("attachments");
+          const v1 = await attachments.getDirectoryHandle("v1");
+          for await (const [, handle] of v1.entries()) {
+            attachmentSize = (await handle.getFile()).size;
+            break;
+          }
+        } catch {}
+        let hasSession = false;
+        try {
+          const data = await dir.getDirectoryHandle("data");
+          const sessions = await data.getDirectoryHandle("sessions");
+          for await (const [, handle] of sessions.entries()) {
+            if (handle.kind === "directory") hasSession = true;
+          }
+        } catch {}
+        await window.__softlet.deleteCell(newId);
+        return JSON.stringify({
+          zipMagic: true,
+          size: bytes.length,
+          newId,
+          original,
+          idRewritten: agent.id === newId,
+          name: agent.name,
+          stage,
+          configPresent,
+          attachmentSize,
+          hasSession
+        });
+      })()`)
+    );
+    assert(zipCheck.zipMagic && zipCheck.size > 1000, "export produces a zip blob of the whole cell");
+    assert(zipCheck.newId !== zipCheck.original, "import mints a new cell id");
+    assert(zipCheck.idRewritten && String(zipCheck.name).endsWith("(copy)"), "the imported agent.json carries the new id and copy name");
+    assert(zipCheck.stage, "the zip carries the cell's source tree");
+    assert(zipCheck.configPresent, "the zip carries config.json");
+    assert(zipCheck.hasSession, "the zip carries the cell's sessions");
+    assert(zipCheck.attachmentSize > 0, "binary attachments survive the zip round-trip");
+
     console.log("14. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
     await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
     await waitFor(cdp, "cell view active again", `document.getElementById("cell").hidden === false && !!document.querySelector(".cell-ball")`);

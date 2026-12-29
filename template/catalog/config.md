@@ -9,7 +9,7 @@ description: 配置：机器级 config/ 四文件与细胞级 config.json，解�
 - `settings.json`：`defaultProvider` / `defaultModel` / 可选 `defaultThinkingLevel`。
 - `credentials.env`：每行 `NAME=value`，供 `apiKeyEnv` 引用；不随导出包走。
 
-**细胞级**（`cells/<id>/config.json`，不进导出包）：可选完整 `model` pin（`provider`/`baseURL`/`model` 等）与 `maxFailures`。
+**细胞级**（`cells/<id>/config.json`）：可选完整 `model` pin（`provider`/`baseURL`/`model` 等）与 `maxFailures`；整包 zip 导出会带上它。
 
 **解析顺序**：代码默认（官方端点）← 机器默认 ← 细胞 pin。`settings.json` 选不到或 pin 无效时 fail closed：配置带 `error`，不发请求，绝不悄悄回落到官方端点。
 

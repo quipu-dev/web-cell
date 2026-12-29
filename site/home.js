@@ -15,7 +15,7 @@ export async function renderHome(container, actions) {
       <span class="hint">纯前端细胞：数据在浏览器 OPFS 里，源码可被 agent 自己修改</span>
       <button id="new-cell" type="button">新建 cell</button>
       <button id="import-cell" type="button">导入</button>
-      <input id="import-file" type="file" accept=".json,application/json" hidden>
+      <input id="import-file" type="file" accept=".zip,application/zip" hidden>
       <button id="toggle-machine" type="button">机器配置</button>
     </div>
     <div id="storage-line"></div>
@@ -239,8 +239,7 @@ export async function renderHome(container, actions) {
         <button data-act="open" type="button">打开</button>
         <button data-act="reload" type="button" title="重新构建并挂载（修好源码后重开）">重载</button>
         <button data-act="files" type="button">文件</button>
-        <button data-act="export" type="button" title="导出源码、记忆与依赖">导出</button>
-        <button data-act="export-source" type="button" title="只导出闭包源码（不含记忆、快照与图片附件）">源码</button>
+        <button data-act="export" type="button" title="把整个 cell 文件夹打包成 zip">导出 zip</button>
         <button data-act="delete" type="button" class="danger">删除</button>
       `;
       card.querySelector('[data-act="open"]').addEventListener("click", () => actions.openCell(entry.name));
@@ -249,8 +248,7 @@ export async function renderHome(container, actions) {
         $("#files-section").scrollIntoView({ behavior: "smooth" });
         void selectFile(`cells/${entry.name}/agent.json`);
       });
-      card.querySelector('[data-act="export"]').addEventListener("click", () => void actions.exportCell(entry.name, name, "all"));
-      card.querySelector('[data-act="export-source"]').addEventListener("click", () => void actions.exportCell(entry.name, name, "source"));
+      card.querySelector('[data-act="export"]').addEventListener("click", () => void actions.exportCell(entry.name, name));
       card.querySelector('[data-act="delete"]').addEventListener("click", async () => {
         if (!confirm(`删除 cell「${name}」及其全部记忆？`)) return;
         await actions.deleteCell(entry.name);
@@ -354,7 +352,11 @@ export async function renderHome(container, actions) {
   $("#import-file").addEventListener("change", async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    await actions.importCell(file);
+    try {
+      await actions.importCell(file);
+    } catch (error) {
+      showStatus(`导入失败：${error.message}`, "error");
+    }
     event.target.value = "";
     await refreshCells();
     await renderTree();

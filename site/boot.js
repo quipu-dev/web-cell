@@ -6,6 +6,7 @@
  */
 import * as opfs from "./opfs.js";
 import { renderHome } from "./home.js";
+import * as zip from "./zip.js";
 
 const OFFICIAL_URL = "https://api.deepseek.com";
 const MACHINE_FILES = ["AGENTS.md", "models.json", "settings.json", "credentials.env"];
@@ -517,52 +518,63 @@ async function cleanupCreating() {
   }
 }
 
-async function exportCell(id, name, scope) {
-  const files = await opfs.readTree(`cells/${id}`);
-  // config.json is local config (like the reference's gitignored file), not part of the closure.
-  delete files["config.json"];
-  // Attachment bytes are binary and the bundle is text; they stay in the browser.
-  for (const path of Object.keys(files)) {
-    if (path.startsWith("data/attachments/")) delete files[path];
-  }
-  // A source-only bundle keeps the code, docs, vendor and deps; memory and
-  // snapshots stay behind.
-  if (scope === "source") {
-    for (const path of Object.keys(files)) {
-      if (path.startsWith("data/") || path.startsWith("generations/")) delete files[path];
-    }
-  }
-  const bundle = {
-    format: "web-cell/1",
-    id,
-    name,
-    ...(scope === "source" ? { scope: "source" } : {}),
-    exportedAt: new Date().toISOString(),
-    files
-  };
-  const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+/** Export the whole cell folder as a zip (binary safe; config.json included). */
+async function exportCell(id, name) {
+  const label = String(name || id).replace(/[\\/]+/g, "_").trim() || id;
+  const tree = await opfs.readTreeBytes(`cells/${id}`);
+  const entries = tree
+    .filter(([relative]) => relative !== "" && !relative.split("/").some((part) => part === "" || part === ".."))
+    .map(([relative, data]) => ({ path: `${label}/${relative}`, data }));
+  const blob = await zip.createZip(entries);
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${name || id}${scope === "source" ? ".source" : ""}.webcell.json`;
+  link.download = `${label}.webcell.zip`;
   link.click();
   URL.revokeObjectURL(url);
+  return blob;
 }
 
+function safeRelativePath(raw) {
+  const path = String(raw).replace(/\\/g, "/");
+  if (path.startsWith("/") || path.includes(":")) throw new Error(`非法路径：${raw}`);
+  const parts = [];
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") throw new Error(`非法路径：${raw}`);
+    parts.push(part);
+  }
+  if (parts.length === 0) throw new Error(`非法路径：${raw}`);
+  return parts.join("/");
+}
+
+/**
+ * Import a cell zip under a new id. Entry paths may be bare (`src/...`) or
+ * wrapped in one top-level folder (as export writes them); the wrapper is
+ * stripped. Files are written as bytes so attachments and other binaries
+ * survive.
+ */
 async function importCell(file) {
-  const bundle = JSON.parse(await file.text());
-  if (!bundle || bundle.format !== "web-cell/1" || typeof bundle.files !== "object" || bundle.files === null) {
-    throw new Error("不是 web-cell 导出包");
-  }
+  const archive = new Uint8Array(await file.arrayBuffer());
+  const entries = [...(await zip.readZip(archive)).entries()].map(([path, data]) => [safeRelativePath(path), data]);
+  if (entries.length === 0) throw new Error("zip 里没有文件");
+  const firstSegments = new Set(entries.map(([path]) => path.split("/")[0]));
+  const wrapped = firstSegments.size === 1 && [...firstSegments][0] !== undefined && entries.every(([path]) => path.includes("/"));
   const id = crypto.randomUUID();
-  for (const [relative, text] of Object.entries(bundle.files)) {
-    await opfs.writeText(`cells/${id}/${relative}`, String(text));
-  }
   let agent = {};
-  try {
-    agent = JSON.parse(String(bundle.files["agent.json"] ?? "{}"));
-  } catch {
-    agent = {};
+  for (const [rawPath, data] of entries) {
+    const relative = wrapped ? rawPath.split("/").slice(1).join("/") : rawPath;
+    if (relative === "") continue;
+    if (relative === "agent.json") {
+      try {
+        const parsed = JSON.parse(new TextDecoder().decode(data));
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) agent = parsed;
+      } catch {
+        agent = {};
+      }
+      continue;
+    }
+    await opfs.writeBytes(`cells/${id}/${relative}`, data);
   }
   agent.id = id;
   agent.name = `${typeof agent.name === "string" && agent.name !== "" ? agent.name : "imported"} (copy)`;
