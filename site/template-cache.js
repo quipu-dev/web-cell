@@ -5,8 +5,8 @@
  * The site's build manifest names every file by a version (a hash of all
  * copied files) and a per-file SHA-256; the cache verifies downloads before
  * making a version current. Auto-checking a newer manifest never downloads it:
- * the homepage asks for confirmation, except for the first snapshot, which is
- * prefetched so the first creation already works offline.
+ * the settings page asks for confirmation, except for the first snapshot,
+ * which is prefetched so the first creation already works offline.
  */
 import * as opfs from "./opfs.js";
 
@@ -128,7 +128,7 @@ export async function readCachedTemplate() {
   return { version, files };
 }
 
-/** One small request: tells the homepage whether a newer version exists. */
+/** One small request: tells the settings page whether a newer version exists. */
 export async function templateStatus() {
   const cachedVersion = await cachedTemplateVersion();
   const status = { cachedVersion, latestVersion: null, updateAvailable: false, error: null };
@@ -246,7 +246,7 @@ async function downloadVersion(manifest, onProgress) {
 
 /**
  * Ensure the first snapshot exists. An existing snapshot is never replaced
- * here: updates wait for the homepage's explicit confirmation.
+ * here: updates wait for the settings page's explicit confirmation.
  */
 export async function prefetchTemplate(onProgress) {
   const cached = await cachedTemplateVersion();

@@ -1,16 +1,16 @@
 /**
- * The site's boot layer: routing (`#/` home, `#/cell/<id>` a cell), machine
- * model config, cell creation/import/export, vendor blob URLs, the esbuild
- * worker and mounting a cell bundle. It never imports cell code and stays
- * small enough to be rewritten from outside.
+ * The site's boot layer: the cell route, cell creation/import/export, machine
+ * model config, vendor blob URLs, the esbuild worker and mounting a cell
+ * bundle. Site pages live behind renderSite; this module never imports cell
+ * code and stays small enough to be rewritten from outside.
  */
 import * as opfs from "./opfs.js";
-import { renderHome } from "./home.js";
+import { disposeSite, renderSite } from "./home.js";
+import { MACHINE_FILES } from "./machine-config.js";
 import * as zip from "./zip.js";
 import * as templateCache from "./template-cache.js";
 
 const OFFICIAL_URL = "https://api.deepseek.com";
-const MACHINE_FILES = ["AGENTS.md", "models.json", "settings.json", "credentials.env"];
 
 const VENDOR_ORDER = [
   "react.js",
@@ -88,10 +88,10 @@ async function readJsonMachine(name) {
 }
 
 /**
- * Read the machine config for the homepage quick form and validate its
+ * Read the machine config for the settings quick form and validate its
  * semantics (the host's own parser is the authority inside a cell; this is the
- * homepage's early warning so a saved file that the cell would refuse shows up
- * before opening a cell).
+ * settings page's early warning so a saved file that the cell would refuse
+ * shows up before opening a cell).
  */
 async function readQuickMachine() {
   const issues = [];
@@ -246,7 +246,7 @@ async function loadVendor(cellId) {
     try {
       text = await opfs.readText(`cells/${cellId}/vendor/${name}`);
     } catch {
-      throw new Error(`缺少 cells/${cellId}/vendor/${name}：这个 cell 的闭包不完整（可用主页文件浏览器查看）`);
+      throw new Error(`缺少 cells/${cellId}/vendor/${name}：这个细胞的闭包不完整（可在“文件”页查看）`);
     }
     files[name] = URL.createObjectURL(new Blob([fillVendorTokens(text, files)], { type: "text/javascript" }));
   }
@@ -388,7 +388,7 @@ function disposeCurrent() {
   if (cellReload !== null) cellReload.hidden = true;
   hideLoading();
   // Cell CSS is page-global while a cell is mounted; it must not style the
-  // homepage or the next boot surface.
+  // site page or the next boot surface.
   cellStyle.textContent = "";
 }
 
@@ -459,6 +459,7 @@ async function openCell(cellId) {
   if (current !== state) return;
   const name = await readName(cellId);
   if (current !== state) return;
+  document.title = `${name} · Softlet`;
   const build = getBuilder();
   const depsCache = new Map();
   const bareUrls = async () => ({
@@ -621,6 +622,26 @@ function reloadCell(id) {
 
 // ---------- routing ----------
 
+let initialTemplatePromise = null;
+
+/** Fetch the first template snapshot quietly; settings still owns retries and progress. */
+function ensureInitialTemplate() {
+  if (initialTemplatePromise !== null) return initialTemplatePromise;
+  initialTemplatePromise = (async () => {
+    try {
+      const status = await templateCache.templateStatus();
+      if (status.cachedVersion === null && status.latestVersion !== null) {
+        await templateCache.prefetchTemplate();
+      }
+    } catch {
+      // The settings page displays the actionable error; creation retries on demand.
+    } finally {
+      initialTemplatePromise = null;
+    }
+  })();
+  return initialTemplatePromise;
+}
+
 const actions = {
   readMachineFile,
   writeMachineFile,
@@ -636,18 +657,21 @@ const actions = {
   deleteCell,
   templateStatus: () => templateCache.templateStatus(),
   prefetchTemplate: (onProgress) => templateCache.prefetchTemplate(onProgress),
-  installTemplateUpdate: (onProgress) => templateCache.installTemplateUpdate(onProgress)
+  installTemplateUpdate: (onProgress) => templateCache.installTemplateUpdate(onProgress),
+  ensureInitialTemplate
 };
 
 function route() {
   const match = location.hash.match(/^#\/cell\/([^/]+)/);
   if (match) {
+    disposeSite();
     void openCell(decodeURIComponent(match[1]));
   } else {
     disposeCurrent();
     cellEl.hidden = true;
     homeEl.hidden = false;
-    void cleanupCreating().then(() => renderHome(homeEl, actions));
+    renderSite(homeEl, actions);
+    void cleanupCreating();
   }
 }
 

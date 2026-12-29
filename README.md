@@ -4,9 +4,11 @@
 
 web-cell 把 [Softlet](https://github.com/quipu-dev/softlet) 的 cell 模型带到一个静态站点里：没有后端、没有 Node 进程、没有数据库。一个 cell 的源码、依赖、会话、快照和附件都放在浏览器的 OPFS 里；用户和它对话，agent 直接修改这个 cell 的 TypeScript 源码，在浏览器内构建，并热替换当前页面。
 
+站点的固定入口是三个页面：**细胞**（打开、新建和备份细胞）、**文件**（直接编辑浏览器保存的文件）、**设置**（模型、存储和新建细胞模板）。
+
 [在线使用](https://softlet.pages.dev) · [Softlet 参考实现](https://github.com/quipu-dev/softlet) · [架构决策](docs/adr/)
 
-> 项目仍在早期，OPFS 数据布局、模板格式和页面契约可能变化。重要内容请从主页导出 zip 备份。
+> 项目仍在早期，OPFS 数据布局、模板格式和页面契约可能变化。重要内容请从细胞列表导出备份。
 
 ## 你能做什么
 
@@ -14,8 +16,8 @@ web-cell 把 [Softlet](https://github.com/quipu-dev/softlet) 的 cell 模型带�
 - **对话、会话与停止**：流式回复、运行中插话、停止整个回合，或在单个 `js` 工具运行时只停止那次调用。会话是记忆，不是源码；切换会话不会改变页面。
 - **依赖与类型**：`deps` 从 npm registry 安装包并在浏览器里打包进 `vendor/deps/`；`verify` 在 Worker 里用 TypeScript 检查 `src/`。
 - **不离开浏览器**：没有服务器进程，不需要把代码上传到构建服务。没有 Node 运行时、系统 shell 或服务器端文件系统；执行环境是页面和 Web Worker。
-- **完整备份**：主页把整个 cell 目录打成 zip；导入会生成新的 cell id，并带上源码、记忆、依赖、配置和二进制附件。
-- **离线模板**：模板按版本缓存在 OPFS，新建 cell 从本地快照复制；主页自动检查更新，由你确认后下载。
+- **完整备份**：细胞菜单把整个 cell 目录打成 zip；导入会生成新的 cell id，并带上源码、记忆、依赖、配置和二进制附件。
+- **离线模板**：模板按版本缓存在 OPFS，新建 cell 从本地快照复制；站点自动检查更新，由你在设置页确认后下载。
 
 ## 一个 cell 在哪里
 
@@ -46,7 +48,7 @@ system/template/        站点缓存的新建 cell 模板快照
 
 ## 工作方式
 
-1. **站点启动层**（`site/`）是静态站点：主页、文件浏览器、模板缓存、构建 Worker、加载面与失败面。它不导入任何 cell 代码。
+1. **站点启动层**（`site/`）是静态站点：细胞、文件、设置页面，模板缓存、构建 Worker、加载面与失败面。它不导入任何 cell 代码。
 2. **新建 cell**：从模板快照复制到 OPFS 的 `cells/<id>/`，改写 `agent.json`；模板不完整时先下载到 `system/template/`。
 3. **打开 cell**：读取 cell 自己的 vendor，在 Worker 里用 esbuild-wasm 构建 `src/ui/main.tsx`，然后把 bundle 挂载进页面。页面上的正文、浮球、面板和返回主页按钮都由 cell 源码渲染。
 4. **对话**：agent 通过 `read` / `write` / `edit` / `list` / `js` / `apply` / `deps` / `verify` 工作。`read`、`write`、`edit`、`list` 是同一套 VFS 的快捷方式；`js` 在 Web Worker 里执行；`verify` 跑 `tsc --noEmit`；`deps` 安装 npm 包。
@@ -59,8 +61,8 @@ system/template/        站点缓存的新建 cell 模板快照
 ### 直接在浏览器里使用
 
 1. 打开 [softlet.pages.dev](https://softlet.pages.dev)（或自己部署的站点）。
-2. 在主页「机器配置」里填一个模型服务、模型名和 API Key。
-3. 新建 cell。主页首次打开时会预取模板；创建成功后留在主页，从卡片打开。
+2. 在「设置」里填一个模型服务、模型名和 API Key。
+3. 新建 cell。首次进入站点页面时会预取模板；创建成功后留在细胞列表，从列表打开。
 4. 在对话面板里描述你想让页面变成什么，agent 会修改 `src/` 并在 `apply` 后更新页面。
 
 模型请求由浏览器直接发往配置的 `baseURL`，端点需要允许跨域请求（或者由你自己提供一个支持 CORS 的代理）。数据只存在当前 origin 的 OPFS；换域名、换部署预览地址或清除站点数据都会得到另一套数据。
@@ -96,7 +98,7 @@ pnpm deploy     # 构建并用 wrangler 部署到 Cloudflare Pages
 
 | 路径 | 作用 |
 |---|---|
-| `site/` | 启动层：主页、文件浏览器、模板缓存、OPFS 适配、路由、esbuild-wasm Worker、依赖打包 Worker、类型检查 Worker、cell 加载与换代 |
+| `site/` | 启动层：细胞、文件、设置页面，模板缓存、OPFS 适配、路由、esbuild-wasm Worker、依赖打包 Worker、类型检查 Worker、cell 加载与换代 |
 | `template/` | 种子 cell：`src/host`（存储、会话、模型、工具、apply）、`src/ui`（页面胶水、元素基线、tokens）、`src/shell`（对话面板外壳）、`src/stage`（正文，默认空） |
 | `scripts/build.mjs` | 产出 `dist/site/`：拷贝站点与模板、生成带版本和逐文件 SHA-256 的模板清单、预打包 React 等 vendor、拷贝 esbuild-wasm |
 | `tools/probe.mjs` | 端到端探针：Node 静态服务器 + stub 模型 + headless Chrome（CDP） |

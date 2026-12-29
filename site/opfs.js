@@ -1,4 +1,4 @@
-/** OPFS helpers for the site's boot layer (homepage, file browser, cell loader). */
+/** OPFS helpers for the site's boot layer (site pages, file browser, cell loader). */
 
 function split(path) {
   const out = [];

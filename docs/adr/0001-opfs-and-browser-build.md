@@ -6,12 +6,12 @@
 ## 背景
 
 纯前端 cell 没有 Node、没有文件系统。细胞的数据几乎全是文件形状（源码树、会话 jsonl、
-快照、日志），要能被模型用路径操作、被另一个 cell 或主页文件浏览器修复。
+快照、日志），要能被模型用路径操作、被另一个 cell 或文件页的浏览器修复。
 
 ## 决定
 
 1. 存储用 OPFS：`cells/<id>/` 是闭包与记忆；路径从细胞根算起，`cells/<other>/...` 可指向别的细胞。
-   主页的文件浏览器直接读写 OPFS，是外部修复通道。
+   文件页的浏览器直接读写 OPFS，是外部修复通道。
 2. 细胞源码是 TypeScript/TSX，由站点启动层的 esbuild-wasm Worker 构建；Worker 直接读 OPFS，
    入口 `src/ui/main.tsx`，插件解析相对导入、把裸说明符解析为预打包 vendor 的 blob URL。
 3. `vendor/` 预打包 react / react-dom / react/jsx-runtime / react-dom/client / react-markdown /

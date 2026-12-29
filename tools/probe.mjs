@@ -671,33 +671,135 @@ async function main() {
     const reloaded = await cdp.evaluate(`(async () => (await window.__webCell.cell.history()).some(item => item.kind === "user" && item.text === "把页面改成 hello"))()`);
     assert(reloaded, "session history survived the reload");
 
-    console.log("6. homepage lists the cell, edits machine config and renders the file tree");
+    console.log("6. site pages: cells, files and settings are separate destinations");
     await cdp.evaluate(`location.hash = "#/"`);
-    await waitFor(cdp, "home rendered", `!!document.querySelector("#cell-list .cell-card")`);
-    await waitFor(cdp, "file tree rendered", `!!document.querySelector("#file-tree .node")`);
-    const home = await cdp.evaluate(`document.querySelector("#cell-list").textContent + " | " + document.querySelector("#file-tree").textContent`);
-    assert(home.includes("probe"), "home lists the cell");
-    assert(home.includes(cellId), "file browser shows the OPFS tree");
-    await cdp.evaluate(`document.getElementById("toggle-machine").click()`);
+    await waitFor(cdp, "cells page rendered", `!!document.querySelector("#cells-page") && !!document.querySelector("#cell-list .cell-row")`);
+    const cellsPage = await cdp.evaluate(`document.querySelector("#cell-list").textContent`);
+    assert(cellsPage.includes("probe"), "the cells page lists the cell");
+    const firstCell = await cdp.evaluate(`(() => {
+      const row = document.querySelector("#cell-list .cell-row");
+      return JSON.stringify({
+        href: row?.querySelector(".cell-open")?.getAttribute("href") ?? "",
+        filesHref: row?.querySelector(".menu-item")?.getAttribute("href") ?? "",
+        hasInlineFileEditor: !!document.querySelector("#files-page") || !!document.querySelector("#file-tree"),
+        hasMachineSection: !!document.querySelector("#machine-section") || !!document.querySelector("#storage-line"),
+        active: document.querySelector("#site-nav a[aria-current='page']")?.dataset.page ?? ""
+      });
+    })()`);
+    const firstCellState = JSON.parse(firstCell);
+    assert(firstCellState.href === `#/cell/${cellId}`, "a cell name opens the cell route");
+    assert(firstCellState.filesHref === `#/files/cells/${cellId}`, "the cell menu links to its scoped file path");
+    assert(!firstCellState.hasInlineFileEditor && !firstCellState.hasMachineSection, "cells page does not inline files or machine state");
+    assert(firstCellState.active === "cells", "the cells navigation item is current");
+
+    await cdp.evaluate(`document.getElementById("new-cell").click()`);
+    await waitFor(cdp, "new-cell dialog opened", `document.getElementById("new-cell-dialog").open === true`);
+    await cdp.evaluate(`(() => {
+      document.getElementById("new-cell-name").value = "probe-ui";
+      document.getElementById("new-cell-submit").click();
+    })()`);
     await waitFor(
       cdp,
-      "machine tabs shown",
-      `!document.getElementById("machine-section").hidden && [...document.querySelectorAll("#machine-tabs button")].some((b) => b.dataset.tab === "AGENTS.md")`
+      "cell created through the dialog",
+      `[...document.querySelectorAll("#cell-list .cell-name")].some((node) => node.textContent === "probe-ui")`
     );
-    await cdp.evaluate(`[...document.querySelectorAll("#machine-tabs button")].find((b) => b.dataset.tab === "AGENTS.md").click()`);
-    await waitFor(cdp, "AGENTS.md loaded in editor", `document.getElementById("machine-file-editor").value.includes("probe-machine-agents")`);
+    assert(
+      await cdp.evaluate(
+        `(() => {
+          const row = [...document.querySelectorAll("#cell-list .cell-row")].find(
+            (item) => item.querySelector(".cell-name")?.textContent === "probe-ui"
+          );
+          return !!row && row.classList.contains("is-new") && !document.getElementById("new-cell-dialog").open;
+        })()`
+      ),
+      "the dialog closes and the new cell row is highlighted once"
+    );
+    const uiCellId = await cdp.evaluate(
+      `[...document.querySelectorAll("#cell-list .cell-row")].find((item) => item.querySelector(".cell-name")?.textContent === "probe-ui")?.dataset.cellId ?? ""`
+    );
+    assert(typeof uiCellId === "string" && uiCellId.length > 0, "the new cell row exposes its id");
     await cdp.evaluate(`(() => {
-      const editor = document.getElementById("machine-file-editor");
-      editor.value = editor.value + "\\n第二行约定\\n";
-      document.getElementById("machine-file-save").click();
+      const row = [...document.querySelectorAll("#cell-list .cell-row")].find((item) => item.dataset.cellId === ${JSON.stringify(uiCellId)});
+      row.querySelector("details.menu > summary").click();
+      row.querySelector('[data-act="delete"]').click();
+      return true;
+    })()`);
+    await waitFor(
+      cdp,
+      "cell delete confirmation",
+      `!!document.querySelector(".site-dialog .dialog-actions button[value='confirm']")`
+    );
+    await cdp.evaluate(`document.querySelector(".site-dialog .dialog-actions button[value='confirm']").click()`);
+    await waitFor(
+      cdp,
+      "dialog-created cell deleted",
+      `![...document.querySelectorAll("#cell-list .cell-name")].some((node) => node.textContent === "probe-ui")`
+    );
+    assert(true, "the cell menu deletes a cell after confirmation");
+
+    await cdp.evaluate(`location.hash = "#/files/cells/${cellId}"`);
+    await waitFor(
+      cdp,
+      "scoped file tree rendered",
+      `!!document.querySelector("#files-page") && !!document.querySelector('#file-tree .tree-row[data-path="cells/${cellId}"][aria-expanded="true"]')`
+    );
+    const filesPage = await cdp.evaluate(`document.querySelector("#file-tree").textContent`);
+    assert(filesPage.includes("agent.json"), "the files page shows the opened cell directory");
+    assert(
+      await cdp.evaluate(`document.querySelector("#site-nav a[aria-current='page']")?.dataset.page === "files"`),
+      "the files navigation item is current"
+    );
+
+    await cdp.evaluate(`location.hash = "#/settings"`);
+    await waitFor(cdp, "settings page rendered", `!!document.querySelector("#settings-page") && !!document.querySelector("#advanced-config")`);
+    assert(
+      await cdp.evaluate(`document.querySelector("#site-nav a[aria-current='page']")?.dataset.page === "settings"`),
+      "the settings navigation item is current"
+    );
+    assert(
+      await cdp.evaluate(`document.querySelector('#advanced-config a[data-file="AGENTS.md"]')?.getAttribute("href") === "#/files/config/AGENTS.md"`),
+      "settings links to the canonical config-file editor"
+    );
+    await waitFor(
+      cdp,
+      "model quick form loaded",
+      `document.getElementById("model-base-url")?.value.includes(":${MODEL_PORT}") && document.getElementById("model-model")?.value === "stub"`
+    );
+    await cdp.evaluate(`document.getElementById("model-save").click()`);
+    await waitFor(cdp, "model quick form saved", `document.getElementById("model-note").textContent === "已保存"`);
+    const quickMachine = JSON.parse(
+      await cdp.evaluate(`window.__softlet.readQuickMachine().then((machine) => JSON.stringify({
+        baseURL: machine.baseURL,
+        model: machine.model,
+        issues: machine.issues
+      }))`)
+    );
+    assert(
+      quickMachine.baseURL.includes(`:${MODEL_PORT}`) && quickMachine.model === "stub" && quickMachine.issues.length === 0,
+      "the settings quick form saves a complete machine default"
+    );
+
+    await cdp.evaluate(`location.hash = "#/files/config/AGENTS.md"`);
+    await waitFor(cdp, "AGENTS.md loaded in file editor", `document.getElementById("file-editor")?.value.includes("probe-machine-agents")`);
+    await cdp.evaluate(`(() => {
+      const editor = document.getElementById("file-editor");
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+      setter.call(editor, editor.value + "\\n第二行约定\\n");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("file-save").click();
     })()`);
     await waitFor(
       cdp,
       "machine AGENTS.md saved",
       `window.__softlet.readMachineFile("AGENTS.md").then((t) => t.includes("第二行约定"))`
     );
-    assert(true, "homepage edits machine config files");
+    assert(
+      await cdp.evaluate(`document.getElementById("file-state").textContent.includes("已保存")`),
+      "the files page saves a machine configuration file"
+    );
 
+    await cdp.evaluate(`location.hash = "#/settings"`);
+    await waitFor(cdp, "settings page rendered again", `!!document.querySelector("#settings-page") && !!document.querySelector("#template-text")`);
     await waitFor(
       cdp,
       "template cache status shown",
@@ -786,7 +888,7 @@ async function main() {
       return true;
     })()`);
     assert(homeControl, "the cell shell renders the return-home control");
-    await waitFor(cdp, "home rendered again", `!!document.querySelector("#home-status") && !!document.querySelector("#cell-list .cell-card")`);
+    await waitFor(cdp, "cells page rendered again", `!!document.querySelector("#cells-page") && !!document.querySelector("#cell-list .cell-row")`);
     assert(
       await cdp.evaluate(`document.getElementById("cell-style").textContent === ""`),
       "leaving a cell clears its stylesheet from the host page"
@@ -1240,6 +1342,46 @@ async function main() {
     assert(
       afterDrag.rect.left >= 0 && afterDrag.rect.top >= 0 && afterDrag.rect.right <= afterDrag.vw && afterDrag.rect.bottom <= afterDrag.vh,
       "ball stays inside the mobile viewport"
+    );
+
+    console.log("15. mobile site pages: pages stay inside the viewport");
+    await cdp.evaluate(`location.hash = "#/"`);
+    await waitFor(cdp, "mobile cells page", `!!document.querySelector("#cells-page") && !!document.querySelector("#cell-list .cell-row")`);
+    const mobileCells = JSON.parse(
+      await cdp.evaluate(`JSON.stringify({
+        overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        active: document.querySelector("#site-nav a[aria-current='page']")?.dataset.page ?? ""
+      })`)
+    );
+    assert(mobileCells.overflowX === false, "the cells page has no horizontal overflow on a narrow screen");
+    assert(mobileCells.active === "cells", "the cells page stays in the mobile shell");
+
+    await cdp.evaluate(`location.hash = "#/files/cells/${cellId}/src/stage/App.tsx"`);
+    await waitFor(
+      cdp,
+      "mobile files page",
+      `!!document.querySelector("#files-page") && !document.getElementById("file-editor").hidden`
+    );
+    const mobileFiles = JSON.parse(
+      await cdp.evaluate(`(() => {
+        const bar = document.querySelector(".site-bar").getBoundingClientRect();
+        const page = document.getElementById("files-page").getBoundingClientRect();
+        return JSON.stringify({
+          overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          fits: Math.abs(bar.height + page.height - innerHeight) <= 1,
+          editorVisible: !document.getElementById("file-editor").hidden,
+          treeVisible: !!document.querySelector("#file-tree .tree-row")
+        });
+      })()`)
+    );
+    assert(mobileFiles.overflowX === false, "the files page has no horizontal overflow on a narrow screen");
+    assert(mobileFiles.fits && mobileFiles.editorVisible && mobileFiles.treeVisible, "the files page keeps tree and editor in the mobile viewport");
+
+    await cdp.evaluate(`location.hash = "#/settings"`);
+    await waitFor(cdp, "mobile settings page", `!!document.querySelector("#settings-page")`);
+    assert(
+      await cdp.evaluate(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`),
+      "the settings page has no horizontal overflow on a narrow screen"
     );
 
     console.log("PASS");
