@@ -37,12 +37,16 @@ const MIME = {
   ".wasm": "application/wasm"
 };
 
+/** Every request the page makes to the static site, in arrival order. */
+const siteRequests = [];
+
 function startSite() {
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, `http://127.0.0.1:${SITE_PORT}`);
       let path = decodeURIComponent(url.pathname);
       if (path === "/") path = "/index.html";
+      siteRequests.push(path);
       const file = join(siteDir, path);
       const data = await readFile(file);
       const ext = path.slice(path.lastIndexOf("."));
@@ -505,7 +509,7 @@ async function main() {
     await cdp.send("Runtime.enable");
     await cdp.send("Page.enable");
 
-    console.log("1. configure machine files + create cell");
+    console.log("1. configure machine files + create cell without opening it");
     await waitFor(cdp, "boot", "typeof window.__softlet === 'object'");
     await cdp.evaluate(`(async () => {
       await window.__softlet.writeMachineFile("models.json", JSON.stringify({ providers: { stub: { name: "stub", baseURL: "http://127.0.0.1:${MODEL_PORT}", apiKeyEnv: "STUB_API_KEY", models: [{ id: "stub" }, { id: "textonly", inputModalities: ["text"] }] } } }, null, 2) + "\\n");
@@ -514,9 +518,54 @@ async function main() {
       await window.__softlet.writeMachineFile("AGENTS.md", "机器级约定：probe-machine-agents\\n");
       return true;
     })()`);
-    await cdp.evaluate(`window.__softlet.createCell("probe")`);
+    const createdId = await cdp.evaluate(`window.__softlet.createCell("probe")`);
+    assert(typeof createdId === "string" && createdId.length > 0, "createCell returns the new cell id");
+    const creationState = JSON.parse(
+      await cdp.evaluate(
+        `JSON.stringify({ hash: location.hash, homeHidden: document.getElementById("home").hidden, cellHidden: document.getElementById("cell").hidden })`
+      )
+    );
+    assert(
+      (creationState.hash === "" || creationState.hash === "#/") &&
+        creationState.homeHidden === false &&
+        creationState.cellHidden === true,
+      "creating a cell stays on the homepage"
+    );
+    await cdp.evaluate(`(() => {
+      window.__probeSawLoading = false;
+      const el = document.getElementById("cell-loading");
+      const check = () => { if (el && !el.hidden) window.__probeSawLoading = true; };
+      check();
+      window.__probeLoadingObserver = new MutationObserver(check);
+      if (el) window.__probeLoadingObserver.observe(el, { attributes: true, attributeFilter: ["hidden"] });
+      return true;
+    })()`);
+    await cdp.evaluate(`location.hash = "#/cell/${createdId}"`);
     await waitFor(cdp, "cell mounted", "!!window.__webCell && !!document.querySelector('.stage')");
-    const cellId = await cdp.evaluate("location.hash.split('/').pop()");
+    assert(await cdp.evaluate("window.__probeSawLoading === true"), "opening a cell shows the boot loading surface");
+    assert(
+      await cdp.evaluate(`document.getElementById("cell-loading").hidden === true`),
+      "the loading surface hides after mount"
+    );
+    assert(
+      await cdp.evaluate(`document.getElementById("cell-back") === null && !!document.querySelector(".cell-home")`),
+      "the return-home control is rendered by the cell shell, not the host"
+    );
+    const overlayMargins = JSON.parse(
+      await cdp.evaluate(`(() => {
+        const pane = document.querySelector(".cell-pane");
+        const scope = document.querySelector(".cell-scope");
+        return JSON.stringify({
+          pane: pane ? getComputedStyle(pane).marginTop : null,
+          scope: scope ? getComputedStyle(scope).marginTop : null
+        });
+      })()`)
+    );
+    assert(
+      overlayMargins.pane === "0px" && overlayMargins.scope === "0px",
+      "host section margins do not leak into the cell overlay"
+    );
+    const cellId = createdId;
     console.log(`  cell id: ${cellId}`);
     const hiddenJobs = await cdp.evaluate(`![...document.querySelectorAll(".cell-tab")].some((b) => b.id === "cell-tab-jobs")`);
     assert(hiddenJobs, "the jobs tab is hidden in the browser cell shell");
@@ -649,6 +698,78 @@ async function main() {
     );
     assert(true, "homepage edits machine config files");
 
+    await waitFor(
+      cdp,
+      "template cache status shown",
+      `document.getElementById("template-text").textContent.includes("已缓存")`
+    );
+    const templateRequests = () =>
+      siteRequests.filter((path) => path.startsWith("/template/") || path.startsWith("/vendor/")).length;
+    const beforeSecondCreate = templateRequests();
+    const secondId = await cdp.evaluate(`window.__softlet.createCell("probe2")`);
+    assert(typeof secondId === "string" && secondId.length > 0, "a second cell can be created from the cache");
+    assert(
+      templateRequests() === beforeSecondCreate,
+      "a second cell is copied from the cached template without template fetches"
+    );
+    await cdp.evaluate(`window.__softlet.deleteCell(${JSON.stringify(secondId)})`);
+
+    console.log("6b. template update is offered automatically but downloads only after confirmation");
+    const fakeSetup = JSON.parse(
+      await cdp.evaluate(`(async () => {
+        const original = await (await fetch("/template-manifest.json", { cache: "no-store" })).json();
+        const text = "probe template update\\n";
+        const bytes = new TextEncoder().encode(text);
+        const digest = await crypto.subtle.digest("SHA-256", bytes);
+        const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+        const version = "f".repeat(64);
+        const manifest = {
+          version,
+          files: [...original.files, { path: "probe-update.txt", url: "/template/probe-update.txt", bytes: bytes.length, sha256 }]
+        };
+        window.__probeTemplateFetches = 0;
+        window.__probeOriginalFetch = window.fetch;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input.url;
+          if (url.endsWith("/template-manifest.json")) {
+            return new Response(JSON.stringify(manifest), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          if (url.endsWith("/template/probe-update.txt")) {
+            window.__probeTemplateFetches += 1;
+            return new Response(text, { status: 200, headers: { "content-type": "text/plain" } });
+          }
+          return window.__probeOriginalFetch(input, init);
+        };
+        return JSON.stringify({ version });
+      })()`)
+    );
+    await cdp.evaluate(`document.getElementById("template-check").click()`);
+    await waitFor(
+      cdp,
+      "template update offered",
+      `document.getElementById("template-text").textContent.includes("模板有更新") && document.getElementById("template-action").textContent === "下载更新"`
+    );
+    assert(
+      (await cdp.evaluate("window.__probeTemplateFetches")) === 0,
+      "a newer template is offered but not downloaded automatically"
+    );
+    await cdp.evaluate(`document.getElementById("template-action").click()`);
+    await waitFor(
+      cdp,
+      "template update installed after confirmation",
+      `window.__softlet.templateStatus().then((status) => status.cachedVersion === ${JSON.stringify(fakeSetup.version)}).catch(() => false)`
+    );
+    assert(
+      (await cdp.evaluate("window.__probeTemplateFetches")) === 1,
+      "confirming the update downloads the new template once"
+    );
+    await waitFor(
+      cdp,
+      "template status refreshed after update",
+      `document.getElementById("template-action").hidden === true && document.getElementById("template-text").textContent.includes("已缓存")`
+    );
+    await cdp.evaluate(`(() => { window.fetch = window.__probeOriginalFetch; delete window.__probeOriginalFetch; return true; })()`);
+
     console.log("7. a half-written cell is hidden and cleaned up");
     await cdp.evaluate(`(async () => {
       const root = await navigator.storage.getDirectory();
@@ -657,9 +778,19 @@ async function main() {
       return true;
     })()`);
     await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
-    await waitFor(cdp, "cell view active", `document.getElementById("cell").hidden === false`);
-    await cdp.evaluate(`location.hash = "#/"`);
+    await waitFor(cdp, "cell view active", `document.getElementById("cell").hidden === false && !!document.querySelector(".cell-home")`);
+    const homeControl = await cdp.evaluate(`(() => {
+      const button = document.querySelector(".cell-home");
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    assert(homeControl, "the cell shell renders the return-home control");
     await waitFor(cdp, "home rendered again", `!!document.querySelector("#home-status") && !!document.querySelector("#cell-list .cell-card")`);
+    assert(
+      await cdp.evaluate(`document.getElementById("cell-style").textContent === ""`),
+      "leaving a cell clears its stylesheet from the host page"
+    );
     await waitFor(
       cdp,
       "leftover temp cleaned",

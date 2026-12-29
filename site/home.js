@@ -19,6 +19,11 @@ export async function renderHome(container, actions) {
       <button id="toggle-machine" type="button">机器配置</button>
     </div>
     <div id="storage-line"></div>
+    <div id="template-line">
+      <span id="template-text">读取模板状态…</span>
+      <button id="template-action" type="button" hidden></button>
+      <button id="template-check" type="button">检查更新</button>
+    </div>
     <section id="machine-section" hidden>
       <h2>机器配置（这台浏览器，OPFS 的 config/）</h2>
       <div class="panel">
@@ -310,10 +315,6 @@ export async function renderHome(container, actions) {
     statusEl.dataset.tone = tone ?? "info";
     statusEl.hidden = false;
   }
-  function hideStatus() {
-    statusEl.hidden = true;
-    statusEl.textContent = "";
-  }
   const beforeUnload = (event) => {
     event.preventDefault();
     event.returnValue = "";
@@ -329,15 +330,15 @@ export async function renderHome(container, actions) {
     window.addEventListener("beforeunload", beforeUnload);
     try {
       await actions.createCell(name.trim() || "cell", (progress) => {
+        const phase = progress.phase === "download" ? "正在下载首份模板" : "正在准备 cell 文件";
         showStatus(
-          `正在创建 cell「${name.trim() || "cell"}」… 已写入 ${progress.done}/${progress.total} 个文件，请不要刷新或关闭页面`,
+          `正在创建 cell「${name.trim() || "cell"}」… ${phase} ${progress.done}/${progress.total}，请不要刷新或关闭页面`,
           "busy"
         );
       });
-      // createCell navigates to the new cell on success; if we are still here it failed to route.
       await refreshCells();
       await renderTree();
-      hideStatus();
+      showStatus(`已创建 cell「${name.trim() || "cell"}」，在下面的卡片里打开。`, "info");
     } catch (error) {
       showStatus(`新建 cell 失败：${error.message}`, "error");
       await refreshCells();
@@ -482,7 +483,123 @@ export async function renderHome(container, actions) {
     await refreshCells();
   });
 
+  // ---------- template cache ----------
+  const templateText = $("#template-text");
+  const templateAction = $("#template-action");
+  const templateCheck = $("#template-check");
+  let templateBusy = false;
+  let templateChecking = false;
+  let templateActionMode = "none";
+
+  const shortVersion = (version) =>
+    typeof version === "string" && version.length > 10 ? `${version.slice(0, 8)}…` : String(version ?? "");
+
+  function templateControls() {
+    templateAction.disabled = templateBusy || templateChecking || templateActionMode === "none";
+    templateCheck.disabled = templateBusy || templateChecking;
+  }
+
+  function templateActionSet(label, mode) {
+    templateActionMode = label === "" ? "none" : mode;
+    templateAction.hidden = label === "";
+    templateAction.textContent = label;
+    templateControls();
+  }
+
+  function templateRender(info) {
+    if (info.cachedVersion === null) {
+      templateText.textContent = info.error === null || info.error === undefined ? "模板尚未缓存" : `模板尚未缓存：${info.error}`;
+      templateActionSet(info.latestVersion === null ? "重试" : "预取模板", "prefetch");
+      return;
+    }
+    if (info.latestVersion === null) {
+      templateText.textContent = `模板 ${shortVersion(info.cachedVersion)} 已缓存${info.error ? ` · 检查更新失败：${info.error}` : ""}`;
+      templateActionSet("", "none");
+      return;
+    }
+    if (info.latestVersion === info.cachedVersion) {
+      templateText.textContent = `模板 ${shortVersion(info.cachedVersion)} 已缓存`;
+      templateActionSet("", "none");
+      return;
+    }
+    templateText.textContent = `模板有更新：${shortVersion(info.cachedVersion)} → ${shortVersion(info.latestVersion)}（已缓存版本继续用于新建）`;
+    templateActionSet("下载更新", "update");
+  }
+
+  async function refreshTemplate({ autoPrefetch = true } = {}) {
+    if (templateChecking) return;
+    templateChecking = true;
+    templateControls();
+    let info;
+    try {
+      info = await actions.templateStatus();
+    } catch (error) {
+      templateChecking = false;
+      templateText.textContent = `读取模板状态失败：${error.message}`;
+      templateActionSet("重试", "prefetch");
+      return;
+    }
+    templateChecking = false;
+    templateRender(info);
+    if (info.cachedVersion === null && info.latestVersion !== null && autoPrefetch && !templateBusy) {
+      await runPrefetchTemplate();
+    }
+  }
+
+  async function runPrefetchTemplate() {
+    if (templateBusy) return;
+    templateBusy = true;
+    templateControls();
+    templateText.textContent = "正在预取首份模板…";
+    try {
+      await actions.prefetchTemplate((progress) => {
+        const phase = progress.phase === "download" ? "正在下载首份模板" : "正在写入首份模板";
+        templateText.textContent = `${phase} ${progress.done}/${progress.total}`;
+      });
+    } catch (error) {
+      templateText.textContent = `预取模板失败：${error.message}`;
+      templateBusy = false;
+      templateActionSet("重试", "prefetch");
+      return;
+    }
+    templateBusy = false;
+    templateActionSet("", "none");
+    await refreshTemplate({ autoPrefetch: false });
+  }
+
+  async function runUpdateTemplate() {
+    if (templateBusy) return;
+    templateBusy = true;
+    templateControls();
+    templateText.textContent = "正在下载模板更新…";
+    try {
+      await actions.installTemplateUpdate((progress) => {
+        const phase = progress.phase === "download" ? "正在下载模板更新" : "正在校验模板更新";
+        templateText.textContent = `${phase} ${progress.done}/${progress.total}`;
+      });
+    } catch (error) {
+      templateText.textContent = `模板更新失败，继续用已缓存版本：${error.message}`;
+      templateBusy = false;
+      templateActionSet("下载更新", "update");
+      return;
+    }
+    templateBusy = false;
+    templateActionSet("", "none");
+    await refreshTemplate({ autoPrefetch: false });
+  }
+
+  templateAction.addEventListener("click", () => {
+    if (templateBusy) return;
+    if (templateActionMode === "update") void runUpdateTemplate();
+    else if (templateActionMode === "prefetch") void runPrefetchTemplate();
+  });
+  templateCheck.addEventListener("click", () => {
+    if (templateBusy || templateChecking) return;
+    void refreshTemplate();
+  });
+
   await refreshCells();
   await renderTree();
   await renderStorage();
+  void refreshTemplate();
 }

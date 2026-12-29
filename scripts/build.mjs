@@ -1,13 +1,16 @@
 /**
  * Builds `dist/site/` — the static site deployed to Cloudflare Pages:
  *  - `site/*` copied as-is (boot layer: home, file browser, loader);
- *  - `template/**` copied with `template-manifest.json` (a browser cannot list
- *    static directories, so the manifest lists every file);
+ *  - `template/**` copied, plus a generated `deps.json` seed;
  *  - `vendor/*.js` prebundled React & friends with `__VENDOR:` placeholders for
- *    cross-vendor imports, plus `vendor-manifest.json`;
+ *    cross-vendor imports;
+ *  - `template-manifest.json` lists every file copied into a new cell with a
+ *    stable content version and per-file SHA-256 (the boot layer's template
+ *    cache checks the version and verifies downloads);
  *  - `esbuild/esbuild.js` + `esbuild/esbuild.wasm` from esbuild-wasm.
  */
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
@@ -62,17 +65,16 @@ async function main() {
     await cp(join(root, "site", file), join(out, file));
   }
 
-  // 2. template closure + manifest
+  // 2. template closure; the generated deps.json is part of the seed too
   const templateFiles = await walk(join(root, "template"));
   for (const file of templateFiles) {
     await mkdir(dirname(join(out, "template", file)), { recursive: true });
     await cp(join(root, "template", file), join(out, "template", file));
   }
-  await writeFile(join(out, "template-manifest.json"), `${JSON.stringify({ files: templateFiles }, null, 2)}\n`);
+  await writeFile(join(out, "template", "deps.json"), "{}\n");
 
-  // 3. vendor bundles + manifest
+  // 3. vendor bundles
   await mkdir(join(out, "vendor"), { recursive: true });
-  const vendorFiles = Object.keys(vendorEntries);
   for (const [name, contents] of Object.entries(vendorEntries)) {
     const result = await esbuild.build({
       stdin: { contents, resolveDir: root, loader: "js" },
@@ -99,7 +101,33 @@ async function main() {
     }
     await writeFile(join(out, "vendor", name), text);
   }
-  await writeFile(join(out, "vendor-manifest.json"), `${JSON.stringify({ files: vendorFiles }, null, 2)}\n`);
+
+  // The template cache seeds a new cell from this manifest: one version over
+  // every copied file, and a hash per file so a partial or corrupted download
+  // never becomes the cached template.
+  const targets = [
+    ...(await walk(join(out, "template"))).map((file) => ({ path: file, url: `/template/${file}` })),
+    ...(await walk(join(out, "vendor"))).map((file) => ({ path: `vendor/${file}`, url: `/vendor/${file}` }))
+  ].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const version = createHash("sha256");
+  const templateEntries = [];
+  for (const target of targets) {
+    const bytes = await readFile(join(out, target.url.slice(1)));
+    templateEntries.push({
+      path: target.path,
+      url: target.url,
+      bytes: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex")
+    });
+    version.update(target.path);
+    version.update("\0");
+    version.update(bytes);
+    version.update("\0");
+  }
+  await writeFile(
+    join(out, "template-manifest.json"),
+    `${JSON.stringify({ version: version.digest("hex"), files: templateEntries }, null, 2)}\n`
+  );
 
   // 4. esbuild-wasm runtime
   const wasmDir = join(root, "node_modules", "esbuild-wasm");

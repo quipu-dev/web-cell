@@ -7,10 +7,7 @@
   --card: #16181d;
   --accent: #6ea8fe;
   --danger: #ff6b6b;
-}
-
-* {
-  box-sizing: border-box;
+  --shadow: 0 18px 50px rgb(0 0 0 / 0.32);
 }
 
 html,
@@ -25,33 +22,15 @@ body {
   font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
-button {
-  background: var(--card);
-  color: var(--fg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 5px 10px;
-  font: inherit;
-  cursor: pointer;
-}
-
-button:hover {
-  border-color: var(--accent);
-}
-
-button.danger:hover {
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-input,
-textarea {
-  background: #0b0c0f;
-  color: var(--fg);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 6px 8px;
-  font: inherit;
+#home,
+#home *,
+#home *::before,
+#home *::after,
+.cell-boot,
+.cell-boot *,
+.cell-boot *::before,
+.cell-boot *::after {
+  box-sizing: border-box;
 }
 
 #home {
@@ -71,7 +50,123 @@ textarea {
   height: 100%;
 }
 
-.top {
+/* The browser cell page's boot surfaces: these exist before the cell bundle
+   runs, or when it cannot run. They are the only host-owned visuals on the
+   cell route. */
+.cell-boot {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.cell-boot[hidden] {
+  display: none;
+}
+
+.cell-boot-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: min(680px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  font: 14px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.cell-boot-error .cell-boot-card {
+  display: block;
+  width: min(760px, 100%);
+}
+
+.cell-boot-spinner {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: cell-boot-spin 0.8s linear infinite;
+}
+
+.cell-boot-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.cell-boot-title {
+  font-weight: 600;
+}
+
+.cell-boot-detail {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.cell-boot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.cell-boot-button {
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.cell-boot-button:hover {
+  border-color: var(--accent);
+}
+
+.cell-boot-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#cell-loading .cell-boot-button {
+  align-self: center;
+  flex: none;
+  margin-left: auto;
+}
+
+.cell-boot-error pre {
+  margin: 10px 0 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--danger);
+  font: 12px/1.5 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@keyframes cell-boot-spin {
+  to { transform: rotate(360deg); }
+}
+
+#home .top {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -80,29 +175,58 @@ textarea {
   border-bottom: 1px solid var(--line);
 }
 
-.top h1 {
+#home .top h1 {
   font-size: 18px;
   margin: 0 8px 0 0;
 }
 
-.top .hint {
+#home .top .hint {
   color: var(--muted);
   font-size: 12px;
   margin-right: auto;
 }
 
-section {
+#home section {
   margin-top: 18px;
 }
 
-section h2 {
+#home section h2 {
   font-size: 14px;
   color: var(--muted);
   font-weight: 500;
   margin: 0 0 8px;
 }
 
-.panel {
+#home button {
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+#home button:hover {
+  border-color: var(--accent);
+}
+
+#home button.danger:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+#home input,
+#home textarea {
+  background: #0b0c0f;
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+}
+
+#home .panel {
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -111,7 +235,7 @@ section h2 {
   gap: 8px;
 }
 
-.panel label {
+#home .panel label {
   display: grid;
   grid-template-columns: 110px 1fr;
   align-items: center;
@@ -119,12 +243,12 @@ section h2 {
   font-size: 13px;
 }
 
-.cells {
+#home .cells {
   display: grid;
   gap: 8px;
 }
 
-.cell-card {
+#home .cell-card {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -134,26 +258,26 @@ section h2 {
   padding: 10px 12px;
 }
 
-.cell-card .name {
+#home .cell-card .name {
   font-weight: 600;
 }
 
-.cell-card .id {
+#home .cell-card .id {
   color: var(--muted);
   font-size: 12px;
   font-family: ui-monospace, monospace;
 }
 
-.cell-card .spacer {
+#home .cell-card .spacer {
   flex: 1;
 }
 
-.empty {
+#home .empty {
   color: var(--muted);
   font-size: 13px;
 }
 
-.status {
+#home .status {
   margin-top: 12px;
   padding: 8px 12px;
   border-radius: 8px;
@@ -162,24 +286,24 @@ section h2 {
   font-size: 13px;
 }
 
-.status[data-tone="busy"] {
+#home .status[data-tone="busy"] {
   border-color: var(--accent);
   color: var(--accent);
 }
 
-.status[data-tone="error"] {
+#home .status[data-tone="error"] {
   border-color: var(--danger);
   color: var(--danger);
 }
 
-.files-layout {
+#home .files-layout {
   display: grid;
   grid-template-columns: 280px 1fr;
   gap: 10px;
   min-height: 320px;
 }
 
-.tree {
+#home .tree {
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -189,26 +313,26 @@ section h2 {
   font: 12px/1.6 ui-monospace, monospace;
 }
 
-.tree .node {
+#home .tree .node {
   white-space: nowrap;
   cursor: pointer;
   padding: 1px 4px;
   border-radius: 4px;
 }
 
-.tree .node:hover {
+#home .tree .node:hover {
   background: #1e222a;
 }
 
-.tree .node.dir {
+#home .tree .node.dir {
   color: var(--accent);
 }
 
-.tree .node.selected {
+#home .tree .node.selected {
   background: #263244;
 }
 
-.editor {
+#home .editor {
   display: grid;
   grid-template-rows: auto 1fr auto;
   gap: 8px;
@@ -218,13 +342,13 @@ section h2 {
   padding: 8px;
 }
 
-.editor .path {
+#home .editor .path {
   font: 12px/1.4 ui-monospace, monospace;
   color: var(--muted);
   overflow-wrap: anywhere;
 }
 
-.editor textarea {
+#home .editor textarea {
   width: 100%;
   min-height: 300px;
   resize: vertical;
@@ -232,32 +356,14 @@ section h2 {
   white-space: pre;
 }
 
-.editor .actions {
+#home .editor .actions {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-#cell-back {
-  position: fixed;
-  left: calc(10px + env(safe-area-inset-left, 0px));
-  top: calc(10px + env(safe-area-inset-top, 0px));
-  z-index: 10000;
-  opacity: 0.85;
-}
-
-.cell-error {
-  padding: 40px 20px;
-  font-family: ui-monospace, monospace;
-  white-space: pre-wrap;
-  color: var(--danger);
-}
-
-#cell-reload {
-  margin: 0 20px;
-}
-
-#storage-line {
+#home #storage-line,
+#home #template-line {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -267,7 +373,17 @@ section h2 {
   font-size: 12px;
 }
 
-.issues {
+#home #template-line button {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+#home #template-line button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#home .issues {
   margin: 6px 0;
   padding: 8px 10px;
   border: 1px solid var(--danger);
@@ -277,74 +393,23 @@ section h2 {
   white-space: pre-wrap;
 }
 
-@media (max-width: 720px) {
-  #home {
-    padding: 14px 12px 48px;
-  }
-
-  .top h1 {
-    font-size: 16px;
-  }
-
-  .top .hint {
-    flex-basis: 100%;
-    order: 10;
-    margin: 0;
-  }
-
-  button {
-    padding: 8px 12px;
-  }
-
-  .panel label {
-    grid-template-columns: 84px 1fr;
-  }
-
-  input,
-  textarea {
-    font-size: 16px;
-  }
-
-  .cell-card {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .cell-card .id {
-    flex-basis: 100%;
-    order: 5;
-  }
-
-  .files-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .tree {
-    max-height: 220px;
-  }
-
-  .editor textarea {
-    min-height: 220px;
-  }
-}
-
-.tabs {
+#home .tabs {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.tabs button {
+#home .tabs button {
   padding: 4px 10px;
   font-size: 12px;
 }
 
-.tabs button.active {
+#home .tabs button.active {
   border-color: var(--accent);
   color: var(--accent);
 }
 
-#machine-file textarea {
+#home #machine-file textarea {
   width: 100%;
   min-height: 220px;
   resize: vertical;
@@ -352,14 +417,69 @@ section h2 {
   white-space: pre;
 }
 
-#machine-file .actions {
+#home #machine-file .actions {
   display: flex;
   gap: 8px;
   align-items: center;
 }
 
 @media (max-width: 720px) {
-  #machine-file textarea {
+  #home {
+    padding: 14px 12px 48px;
+  }
+
+  #home .top h1 {
+    font-size: 16px;
+  }
+
+  #home .top .hint {
+    flex-basis: 100%;
+    order: 10;
+    margin: 0;
+  }
+
+  #home button {
+    padding: 8px 12px;
+  }
+
+  #home .panel label {
+    grid-template-columns: 84px 1fr;
+  }
+
+  #home input,
+  #home textarea {
+    font-size: 16px;
+  }
+
+  #home .cell-card {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  #home .cell-card .id {
+    flex-basis: 100%;
+    order: 5;
+  }
+
+  #home .files-layout {
+    grid-template-columns: 1fr;
+  }
+
+  #home .tree {
+    max-height: 220px;
+  }
+
+  #home .editor textarea {
+    min-height: 220px;
+  }
+
+  #home #machine-file textarea {
     min-height: 180px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cell-boot-spinner {
+    animation: none;
   }
 }

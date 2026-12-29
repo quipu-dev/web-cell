@@ -7,6 +7,7 @@
 import * as opfs from "./opfs.js";
 import { renderHome } from "./home.js";
 import * as zip from "./zip.js";
+import * as templateCache from "./template-cache.js";
 
 const OFFICIAL_URL = "https://api.deepseek.com";
 const MACHINE_FILES = ["AGENTS.md", "models.json", "settings.json", "credentials.env"];
@@ -31,7 +32,11 @@ const homeEl = document.getElementById("home");
 const cellEl = document.getElementById("cell");
 const cellRoot = document.getElementById("cell-root");
 const cellError = document.getElementById("cell-error");
+const cellErrorText = document.getElementById("cell-error-text");
+const cellLoading = document.getElementById("cell-loading");
+const cellLoadingDetail = document.getElementById("cell-loading-detail");
 const cellStyle = document.getElementById("cell-style");
+const cellReload = document.getElementById("cell-reload");
 
 function parseCredentials(raw) {
   const map = new Map();
@@ -201,12 +206,6 @@ async function migrateLegacyMachine() {
   }
 }
 
-async function fetchText(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`HTTP ${response.status} ${url}`);
-  return await response.text();
-}
-
 async function appendLog(cellId, line) {
   let raw = "";
   try {
@@ -356,6 +355,26 @@ function resetRoot() {
   cellRoot.innerHTML = "";
 }
 
+function goHome() {
+  location.hash = "#/";
+}
+
+function setLoadingText(text) {
+  if (cellLoadingDetail !== null) cellLoadingDetail.textContent = text;
+}
+
+function showLoading(text) {
+  if (cellError !== null) cellError.hidden = true;
+  if (cellReload !== null) cellReload.hidden = true;
+  if (cellLoading !== null) cellLoading.hidden = false;
+  setLoadingText(text);
+}
+
+function hideLoading() {
+  if (cellLoading !== null) cellLoading.hidden = true;
+  setLoadingText("");
+}
+
 function disposeCurrent() {
   const old = current;
   current = null;
@@ -365,14 +384,18 @@ function disposeCurrent() {
     // the old generation is being replaced anyway
   }
   resetRoot();
-  cellError.hidden = true;
+  if (cellError !== null) cellError.hidden = true;
+  if (cellReload !== null) cellReload.hidden = true;
+  hideLoading();
+  // Cell CSS is page-global while a cell is mounted; it must not style the
+  // homepage or the next boot surface.
+  cellStyle.textContent = "";
 }
 
-const cellReload = document.getElementById("cell-reload");
-
 function showCellError(text) {
-  cellError.textContent = text;
-  cellError.hidden = false;
+  hideLoading();
+  if (cellErrorText !== null) cellErrorText.textContent = text;
+  if (cellError !== null) cellError.hidden = false;
   if (cellReload !== null) cellReload.hidden = false;
 }
 
@@ -381,11 +404,25 @@ async function mountBundle(state, entryUrl, css) {
   cellStyle.textContent = css ?? "";
   try {
     const module = await import(entryUrl);
+    if (current !== state) return;
     if (typeof module.mount !== "function") throw new Error("bundle 没有导出 mount(container, ctx)");
-    state.handle = await module.mount(cellRoot, state.ctx);
-    cellError.hidden = true;
+    const handle = await module.mount(cellRoot, state.ctx);
+    if (current !== state) {
+      try {
+        handle?.dispose?.();
+      } catch {
+        // the page is already being replaced
+      }
+      return;
+    }
+    state.handle = handle;
+    if (cellError !== null) cellError.hidden = true;
     if (cellReload !== null) cellReload.hidden = true;
+    hideLoading();
   } catch (error) {
+    if (current !== state) return;
+    cellStyle.textContent = "";
+    resetRoot();
     showCellError(`加载失败：\n${error?.stack || error}`);
     await appendLog(state.cellId, `load failed: ${error?.message || error}`);
   }
@@ -410,14 +447,18 @@ async function openCell(cellId) {
   resetRoot();
   const state = { cellId, handle: null, latestBuild: null, ctx: null, vendorUrls: null };
   current = state;
+  showLoading("正在读取闭包…");
   let vendor;
   try {
     vendor = await loadVendor(cellId);
   } catch (error) {
-    showCellError(`读取 vendor 失败：${error.message}`);
+    if (current !== state) return;
+    showCellError(`读取 vendor 失败：\n${error.message}`);
     return;
   }
+  if (current !== state) return;
   const name = await readName(cellId);
+  if (current !== state) return;
   const build = getBuilder();
   const depsCache = new Map();
   const bareUrls = async () => ({
@@ -436,11 +477,24 @@ async function openCell(cellId) {
     },
     requestReload: () => {
       void swapToLatest(state);
+    },
+    goHome: () => {
+      goHome();
     }
   };
   state.ctx = ctx;
   state.vendorUrls = vendor.bare;
-  const first = await build.build(cellId, await bareUrls());
+  setLoadingText("正在构建页面…");
+  let first;
+  try {
+    first = await build.build(cellId, await bareUrls());
+  } catch (error) {
+    if (current !== state) return;
+    showCellError(`构建失败：\n${error?.stack || error}`);
+    await appendLog(cellId, `open build failed: ${String(error?.message || error).slice(0, 500)}`);
+    return;
+  }
+  if (current !== state) return;
   if (!first.ok) {
     showCellError(`构建失败：\n${first.log}`);
     await appendLog(cellId, `open build failed: ${String(first.log).slice(0, 500)}`);
@@ -448,39 +502,11 @@ async function openCell(cellId) {
   }
   const entryUrl = URL.createObjectURL(new Blob([first.js], { type: "text/javascript" }));
   state.latestBuild = { entryUrl, css: first.css ?? "" };
+  setLoadingText("正在启动页面…");
   await mountBundle(state, entryUrl, first.css ?? "");
 }
 
 // ---------- create / import / export ----------
-
-async function writeTemplate(base, onProgress) {
-  const manifest = JSON.parse(await fetchText("/template-manifest.json"));
-  const vendorManifest = JSON.parse(await fetchText("/vendor-manifest.json"));
-  const jobs = [];
-  for (const path of manifest.files) jobs.push([`${base}/${path}`, `/template/${path}`]);
-  for (const file of vendorManifest.files) jobs.push([`${base}/vendor/${file}`, `/vendor/${file}`]);
-  const total = jobs.length + 1;
-  let done = 0;
-  const step = () => {
-    done += 1;
-    onProgress?.({ done, total });
-  };
-  // Fetch a few files at a time: a cell closure is ~100 small files and serial
-  // fetches on a phone take noticeably longer.
-  let next = 0;
-  const runners = Array.from({ length: Math.min(6, jobs.length) }, async () => {
-    for (;;) {
-      const index = next++;
-      if (index >= jobs.length) return;
-      const [target, url] = jobs[index];
-      await opfs.writeText(target, await fetchText(url));
-      step();
-    }
-  });
-  await Promise.all(runners);
-  await opfs.writeText(`${base}/deps.json`, "{}\n");
-  step();
-}
 
 async function createCell(name, onProgress) {
   const id = crypto.randomUUID();
@@ -490,7 +516,7 @@ async function createCell(name, onProgress) {
     if (typeof navigator.storage?.persist === "function") {
       await navigator.storage.persist().catch(() => false);
     }
-    await writeTemplate(temp, onProgress);
+    await templateCache.materializeTemplate(temp, onProgress);
     const agent = JSON.parse(await opfs.readText(`${temp}/agent.json`));
     agent.id = id;
     agent.name = name;
@@ -500,7 +526,7 @@ async function createCell(name, onProgress) {
     await opfs.remove(temp).catch(() => undefined);
     throw error;
   }
-  location.hash = `#/cell/${id}`;
+  return id;
 }
 
 /** Drop half-written cells left by a refresh during creation. */
@@ -607,7 +633,10 @@ const actions = {
   createCell,
   importCell,
   exportCell,
-  deleteCell
+  deleteCell,
+  templateStatus: () => templateCache.templateStatus(),
+  prefetchTemplate: (onProgress) => templateCache.prefetchTemplate(onProgress),
+  installTemplateUpdate: (onProgress) => templateCache.installTemplateUpdate(onProgress)
 };
 
 function route() {
@@ -622,9 +651,8 @@ function route() {
   }
 }
 
-document.getElementById("cell-back").addEventListener("click", () => {
-  location.hash = "#/";
-});
+document.getElementById("cell-loading-home")?.addEventListener("click", goHome);
+document.getElementById("cell-error-home")?.addEventListener("click", goHome);
 
 cellReload?.addEventListener("click", () => location.reload());
 
@@ -640,6 +668,9 @@ window.__softlet = {
   writeMachineFile,
   readQuickMachine,
   saveQuickMachine,
+  templateStatus: () => templateCache.templateStatus(),
+  prefetchTemplate: (onProgress) => templateCache.prefetchTemplate(onProgress),
+  installTemplateUpdate: (onProgress) => templateCache.installTemplateUpdate(onProgress),
   MACHINE_FILES,
   debug: () => current
 };

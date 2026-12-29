@@ -4,6 +4,7 @@
  * container, and React swaps the App in place.
  */
 import "./tokens.css";
+import "./base.css";
 import "./stage.css";
 import { App } from "./App.js";
 import { mountPage } from "./hot.js";

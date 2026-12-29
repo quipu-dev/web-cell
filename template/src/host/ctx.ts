@@ -8,4 +8,6 @@ export type CellCtx = {
   buildSource(): Promise<BuildOutcome>;
   /** Swap the running page to the last successful build (called after the turn that applied it). */
   requestReload(): void;
+  /** Leave the cell page and return to the site's cell list. */
+  goHome(): void;
 };

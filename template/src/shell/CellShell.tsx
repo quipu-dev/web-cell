@@ -158,6 +158,8 @@ export type CellShellProps = {
   autoUpdate: boolean;
   /** Hide the jobs tab: a host without background tasks keeps only chat/sessions/settings. */
   jobsHidden?: boolean;
+  /** Leave the cell page. The shell owns the control; the host supplies the navigation. */
+  onHome?: () => void;
   onAutoUpdate: (value: boolean) => void;
   onSaveModel: (profile: ModelProfile) => Promise<ModelProfile>;
   onFollowDefault: () => Promise<ModelProfile>;
@@ -240,6 +242,11 @@ export function CellShell(props: CellShellProps) {
   } as CSSProperties;
   return createPortal(
     <div className="cell-layer" data-shell="cell" style={panelStyle}>
+      {props.onHome === undefined ? null : (
+        <button type="button" className="cell-home" onClick={props.onHome} aria-label="回到主页" title="回到主页">
+          ← 主页
+        </button>
+      )}
       <FloatingBall
         open={open}
         dock={dock}

@@ -277,6 +277,7 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
         onStatusAction={() => undefined}
         autoUpdate={false}
         onAutoUpdate={() => undefined}
+        onHome={() => ctx.goHome()}
         onSaveModel={saveModel}
         onFollowDefault={followDefault}
         onSaveDefaults={saveDefaults}
