@@ -1,56 +1,122 @@
-# web-cell —— 纯前端的 softlet 细胞
+# web-cell
 
-一个静态网站，用浏览器 OPFS 当细胞的闭包与记忆：打开网站，填模型配置，新建一个 cell，
-在对话面板里说话，agent 就会改 `src/` 里的 TypeScript 源码并 `apply`，页面（`.stage`）随
-即长出新的界面。不需要 Node 进程、不需要文件系统、不需要后端。
+**A pure-frontend Softlet cell that grows in your browser.**
 
-- 站点地址：`https://softlet.pages.dev`（Cloudflare Pages 项目名 `softlet`；OPFS 按 origin 隔离，换域名等于换一套数据）。
-- 细胞活在浏览器的 OPFS 里：`cells/<id>/`。主页有一个简单的文件浏览器，也是外部修复通道。
+web-cell 把 [Softlet](https://github.com/quipu-dev/softlet) 的 cell 模型带到一个静态站点里：没有后端、没有 Node 进程、没有数据库。一个 cell 的源码、依赖、会话、快照和附件都放在浏览器的 OPFS 里；用户和它对话，agent 直接修改这个 cell 的 TypeScript 源码，在浏览器内构建，并热替换当前页面。
 
-## 目录
+[在线使用](https://softlet.pages.dev) · [Softlet 参考实现](https://github.com/quipu-dev/softlet) · [架构决策](docs/adr/)
 
-| 路径 | 角色 |
-|---|---|
-| `site/` | 站点启动层：主页、模板缓存与更新检查、文件浏览器、OPFS 适配、路由、esbuild-wasm 构建 Worker、依赖打包 Worker 与类型检查 Worker、cell 加载面/失败面与换代。不被 cell 热换 |
-| `template/` | 种子闭包：新建 cell 时复制进 OPFS。`src/host`（OPFS 存储/会话/模型/工具/apply）、`src/ui`（页面胶水、元素基线、tokens）、`src/shell`（对话面板外壳，复制自参考实现，含返回主页控件）、`src/stage`（页面正文，默认空）、`docs/`、`catalog/`、`AGENTS.md` |
-| `scripts/build.mjs` | 产出 `dist/site/`：拷贝 site 与 template、生成带内容版本与逐文件 SHA-256 的 `template-manifest.json`、用 esbuild 预打包 `vendor/*.js`、拷贝 esbuild-wasm |
-| `tools/probe.mjs` | 端到端探针：静态服务器 + stub 模型 + headless Chrome（CDP） |
-| `docs/` | 本仓库的约定与决策记录；细胞自己的文档在 `template/docs/` |
+> 项目仍在早期，OPFS 数据布局、模板格式和页面契约可能变化。重要内容请从主页导出 zip 备份。
 
-## 命令
+## 你能做什么
 
-```sh
-pnpm install
-pnpm build          # 产出 dist/site
-pnpm probe          # 端到端探针（需要本机有 google-chrome）
-pnpm test           # 模板源码测试（host + shell 纯函数，Node 侧 vitest）
-pnpm check          # tsc --noEmit（template/src，跳过 *.test.ts）
-pnpm deploy         # 构建并用 wrangler 直传 Cloudflare Pages
+- **边用边长**：cell 的页面不是预先写好的应用。`src/stage/App.tsx` 默认是空的，agent 在对话里根据需求写 React/TypeScript，`apply` 之后页面就在当前标签页里更新。
+- **对话、会话与停止**：流式回复、运行中插话、停止整个回合，或在单个 `js` 工具运行时只停止那次调用。会话是记忆，不是源码；切换会话不会改变页面。
+- **依赖与类型**：`deps` 从 npm registry 安装包并在浏览器里打包进 `vendor/deps/`；`verify` 在 Worker 里用 TypeScript 检查 `src/`。
+- **不离开浏览器**：没有服务器进程，不需要把代码上传到构建服务。没有 Node 运行时、系统 shell 或服务器端文件系统；执行环境是页面和 Web Worker。
+- **完整备份**：主页把整个 cell 目录打成 zip；导入会生成新的 cell id，并带上源码、记忆、依赖、配置和二进制附件。
+- **离线模板**：模板按版本缓存在 OPFS，新建 cell 从本地快照复制；主页自动检查更新，由你确认后下载。
+
+## 一个 cell 在哪里
+
+所有数据都在当前浏览器 origin 的 OPFS 中：
+
+```text
+cells/<id>/             一个 cell，也就是一个可增长的文件夹
+  agent.json            身份与名字
+  config.json           可选的模型 pin、maxFailures
+  src/                  host / ui / shell / stage 的 TypeScript 源码
+  vendor/               预打包的 React 等运行时和已安装依赖
+  deps.json             已安装依赖的记录
+  docs/ catalog/        cell 自己的文档与能力地图
+  AGENTS.md             cell 自己的约定
+  data/                 sessions/、run.log、attachments/ 等记忆
+  generations/          源码快照，保留最近三代
+
+config/                 这台浏览器的机器配置
+  AGENTS.md             机器级约定，进入每个 cell 的上下文
+  models.json           provider 与模型目录
+  settings.json         默认 provider / model
+  credentials.env       模型密钥
+
+system/template/        站点缓存的新建 cell 模板快照
 ```
 
-首次部署前建一次项目：`wrangler pages project create softlet --production-branch main`。
-之后 `pnpm deploy` 跑 `wrangler pages deploy`（配置在 `wrangler.toml`，输出目录 `dist/site`）。
-认证用本机 `wrangler login`，或环境变量 `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`。
-预览部署是不同 origin，看不到生产域名的数据，不要用它。
+`cells/`、`config/` 和 `system/` 都只是 OPFS 里的目录。细胞工具可以通过 `cells/...`、`config/...` 这样的路径直接访问它们，所以同一 origin 是一个信任边界，而不是多个 cell 之间的权限边界。密钥不会进入版本控制中的文件、`cells/` 目录或导出 zip，但同源页面和 cell 代码可以读取 `config/credentials.env`；不要在这里放共享或生产密钥。
 
-## 运行模型
+## 工作方式
 
-- **闭包**：`cells/<id>/`（`src/`、`vendor/`、`docs/`、`catalog/`、`AGENTS.md`、`agent.json`、`deps.json`）。
-- **记忆**：`data/`（`sessions/<id>/session.jsonl`、`run.log`、`config.json`）；`generations/<n>/` 是源码快照（保留 3 代）。
-- **机器配置**：OPFS `config/` 下的 `AGENTS.md`、`models.json`、`settings.json`、`credentials.env`，对标参考实现的 `~/.config/softlet`；主页「机器配置」提供快速设置与逐文件编辑。密钥只在 `credentials.env`，不进细胞目录、不随导出包走。
-- **细胞配置**：`cells/<id>/config.json` 放可选的完整 `model` pin 与 `maxFailures`；没有 pin 就跟随机器默认。
-- **构建**：站点启动层用 esbuild-wasm 在 Worker 里把 `src/ui/main.tsx` 打成 ESM bundle；`vendor/` 里的 react / react-dom / react-markdown / remark-gfm 预打包文件作为 external，跨代共用同一个 React 实例。
-- **页面边界**：cell 路由下宿主只渲染加载中、加载失败两个启动面与空容器；挂载成功后，返回主页按钮、浮层、正文都由 cell 源码渲染。宿主 CSS 只作用于主页与启动面，元素基线在 cell 的 `src/ui/base.css`；离开 cell 时启动层清空 cell 的 `<style>`。
-- **打开**：加载面按读取闭包、构建、启动三个阶段提示，成功后隐藏；构建或挂载失败时切到失败面。热替换不显示整页加载。新建 cell 成功后留在主页，由用户从卡片打开。
-- **采纳**：`apply` 做边界检查（stage/shell 导入方向、shell.css 只消费 tokens）+ 构建 + 快照，成功后在当前回合结束时由启动层导入新 bundle、换掉页面；失败保留旧代码、错误回到模型上下文。
-- **工具**：`read` / `write` / `edit` / `list` / `js` / `apply` / `deps` / `verify`。`js` 在 Web Worker 里执行，注入同一套 `read/write/edit/list/log`；没有硬超时（模型可传 `timeout`，用户可停止回合）。`verify` 在 Worker 里用站点静态资源提供的 TypeScript（`/ts/`：编译器、lib、React 类型）对 `src/` 跑 `tsc --noEmit`，与 `apply` 互相独立。`deps` 从 npm registry 安装依赖：校验 integrity、递归 `dependencies`、esbuild-wasm 打成一个 ESM chunk 放进 `vendor/deps/` 并记入 `deps.json`（react 等保持 external，共用细胞 vendor 实例）。
-- **复制**：主页「导出 zip」把整个 cell 文件夹打成一个 zip（源码、记忆、快照、`vendor/`、`deps.json`、`config.json` 与二进制附件原样字节），导入 zip 总是铸新 id 并改写 `agent.json`；删除 = 删 `cells/<id>/`。主页卡片「重载」重新构建并挂载 cell，cell 加载失败时页面提供「重新加载页面」与「回主页」。
-- **模板**：主页自动检查 `/template-manifest.json` 的版本，发现新版本时由用户确认后下载；首次打开主页会预取首份模板。模板快照存于 OPFS `system/template/`，下载先写暂存目录并逐文件校验 SHA-256，完整后再切换；新建 cell 只从本地缓存复制，不再 fetch 模板。缓存更新只影响之后新建的 cell，已有 cell 是冻结副本。
-- **持久性**：主页显示 `storage.estimate()` 与是否已申请持久存储，可手动申请；新建 cell 时也会在用户手势内顺手调用 `storage.persist()`。
-- **外部修复**：主页的文件浏览器直接读写 OPFS；写坏源码导致 cell 无法加载时，主页照常工作。
+1. **站点启动层**（`site/`）是静态站点：主页、文件浏览器、模板缓存、构建 Worker、加载面与失败面。它不导入任何 cell 代码。
+2. **新建 cell**：从模板快照复制到 OPFS 的 `cells/<id>/`，改写 `agent.json`；模板不完整时先下载到 `system/template/`。
+3. **打开 cell**：读取 cell 自己的 vendor，在 Worker 里用 esbuild-wasm 构建 `src/ui/main.tsx`，然后把 bundle 挂载进页面。页面上的正文、浮球、面板和返回主页按钮都由 cell 源码渲染。
+4. **对话**：agent 通过 `read` / `write` / `edit` / `list` / `js` / `apply` / `deps` / `verify` 工作。`read`、`write`、`edit`、`list` 是同一套 VFS 的快捷方式；`js` 在 Web Worker 里执行；`verify` 跑 `tsc --noEmit`；`deps` 安装 npm 包。
+5. **采纳**：源文件写入立即落到 OPFS，但页面只在 `apply` 成功后更新。`apply` 检查模块导入边界、构建 bundle、写一代快照，并在当前回合结束时热替换页面；构建失败时旧页面继续服务。
 
-## 边界
+站点与 cell 之间只有少量契约：站点提供文件/存储、构建能力、`goHome()` 和启动界面；cell 的可见界面归 cell 自己。站点 CSS 不匹配 cell 节点，cell 自带元素基线（`src/ui/base.css`）。站点不导入 cell 代码，也不提供升级通道：模板更新只影响之后新建的 cell，已有 cell 是冻结副本。
 
-站点启动层不导入任何 cell 代码；每个 cell 是 OPFS 里一份独立命名空间和一份自己的闭包源码，
-互不 require、不共享状态、无权限层、无谱系、无升级通道。站点在 cell 路由上只提供加载面、失败面、
-加载与构建能力以及容器；页面上的常驻界面归 cell。模板缓存是站点的新建材料，不是 cell 的升级通道。
+## 快速开始
+
+### 直接在浏览器里使用
+
+1. 打开 [softlet.pages.dev](https://softlet.pages.dev)（或自己部署的站点）。
+2. 在主页「机器配置」里填一个模型服务、模型名和 API Key。
+3. 新建 cell。主页首次打开时会预取模板；创建成功后留在主页，从卡片打开。
+4. 在对话面板里描述你想让页面变成什么，agent 会修改 `src/` 并在 `apply` 后更新页面。
+
+模型请求由浏览器直接发往配置的 `baseURL`，端点需要允许跨域请求（或者由你自己提供一个支持 CORS 的代理）。数据只存在当前 origin 的 OPFS；换域名、换部署预览地址或清除站点数据都会得到另一套数据。
+
+### 本地运行
+
+需要 Node.js 和 pnpm。浏览器需要支持 OPFS、module Web Worker、Compression Streams 和 WebAssembly；自动探针只在 Chrome 上运行，其他浏览器的兼容性请自行验证。
+
+```sh
+git clone https://github.com/doucx/web-cell.git
+cd web-cell
+pnpm install
+pnpm build
+```
+
+`pnpm build` 生成 `dist/site/`。用任何静态文件服务器托管它即可（不要直接双击打开 `index.html`；OPFS 和 Worker 都需要 http(s) 源）。部分浏览器实现要求 `.wasm` 以 `application/wasm` 返回。完整的端到端流程可以用 `pnpm probe` 跑，它会启动静态服务器、stub 模型和 headless Chrome。
+
+## 开发与验证
+
+```sh
+pnpm build      # 生成 dist/site/
+pnpm check      # tsc --noEmit，检查 template/src
+pnpm test       # host 与 shell 的单元测试（vitest）
+pnpm probe      # 端到端探针（需要本机可执行的 google-chrome）
+pnpm deploy     # 构建并用 wrangler 部署到 Cloudflare Pages
+```
+
+端到端探针会创建真实 cell、改写源码、构建、测试依赖安装、类型检查、崩溃恢复、zip 导入导出和移动端布局。改动 `site/` 或 `template/` 后，提交前跑 `pnpm build && pnpm check && pnpm test && pnpm probe`。
+
+仓库自带 Cloudflare Pages 配置（`wrangler.toml`）。部署到自己的项目时，先把其中的 `name` 改成自己的 Pages 项目名；首次部署先建一次项目（`pnpm exec wrangler pages project create <name> --production-branch main`），再配置 Wrangler 的登录或 API token。预览部署是不同的 origin，读不到生产域名的 OPFS 数据。
+
+## 仓库结构
+
+| 路径 | 作用 |
+|---|---|
+| `site/` | 启动层：主页、文件浏览器、模板缓存、OPFS 适配、路由、esbuild-wasm Worker、依赖打包 Worker、类型检查 Worker、cell 加载与换代 |
+| `template/` | 种子 cell：`src/host`（存储、会话、模型、工具、apply）、`src/ui`（页面胶水、元素基线、tokens）、`src/shell`（对话面板外壳）、`src/stage`（正文，默认空） |
+| `scripts/build.mjs` | 产出 `dist/site/`：拷贝站点与模板、生成带版本和逐文件 SHA-256 的模板清单、预打包 React 等 vendor、拷贝 esbuild-wasm |
+| `tools/probe.mjs` | 端到端探针：Node 静态服务器 + stub 模型 + headless Chrome（CDP） |
+| `docs/adr/` | 架构决策记录 |
+| `template/docs/`、`template/catalog/` | cell 自己的运行契约与能力地图，会随 cell 一起复制 |
+
+## 边界与限制
+
+- 这是单浏览器、单 origin 的软件：没有账号、同步、多人协作或服务端权限。OPFS 数据清掉就没了，请导出备份。
+- 没有 Node 和 shell；执行环境是页面与 Web Worker，模型生成的代码会在这个 origin 里运行。
+- 模型服务需要浏览器可访问并允许 CORS。
+- 模板更新不迁移现有 cell；页面契约或数据布局变化时需要自行更新 cell 或重新导入。
+- 目前没有稳定的公开 API 或数据格式承诺，项目仍处于早期。
+
+## 与 Softlet 的关系
+
+[Softlet](https://github.com/quipu-dev/softlet) 是 Node 侧的参考实现：一个文件夹就是一个软件，通过对话在运行时生长。web-cell 是它在浏览器里的纯前端对应物，保留了同一套 cell 观念——闭包是一组文件，记忆是会话，工具修改源码，`apply` 让变化可见——把 Node 进程、文件系统和构建替换成了 OPFS、Web Worker 与 esbuild-wasm。参考实现的机器配置在用户目录的 `.config/softlet`，这里对应浏览器 OPFS 的 `config/`。
+
+对话面板外壳来自参考实现；第三方软件的归属与许可信息见 [NOTICE](NOTICE)。
+
+## 许可
+
+Apache License 2.0，见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
