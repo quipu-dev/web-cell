@@ -1,7 +1,9 @@
 /**
  * The cell's host: sessions, context blocks, model turns, tool execution and
- * `apply`. One Cell instance belongs to one loaded bundle; when new source is
- * applied the site loads a fresh bundle with a fresh Cell after the turn ends.
+ * `apply`. One Cell instance is one host generation; `apply` prepares a new
+ * one through the site runtime, and the turn that called it hands off after
+ * its current tool step. The page is a separate generation and keeps running
+ * behind the stable cell runtime.
  */
 import { Vfs } from "./vfs.js";
 import { SessionStore, sessionTitle, type SessionRecord } from "./session.js";
@@ -21,25 +23,9 @@ import {
   viewConfig
 } from "./config.js";
 import type { CellCtx } from "./ctx.js";
+import type { CellEvent } from "../contract.js";
+import type { ApplyResult } from "../contract.js";
 import type { Catalog, Config, Item, SessionSummary, ToolImage } from "../shell/index.js";
-
-export type CellEvent =
-  | { type: "history" }
-  | { type: "turn"; running: boolean }
-  | { type: "delta"; delta: { type: "text" | "thinking"; text: string } }
-  | { type: "tool"; phase: "call"; name: string; arguments: unknown; toolCallId?: string }
-  | { type: "tool"; phase: "result"; name: string; ok: boolean; preview: string; toolCallId?: string }
-  | {
-      type: "context";
-      block: string;
-      label: string;
-      mode: "load" | "update" | "event";
-      text: string;
-      change?: { added: string[]; removed: string[] };
-    }
-  | { type: "steer"; seq: number; text: string; time?: number; images?: ToolImage[] }
-  | { type: "usage"; input?: number; output?: number; total?: number; cacheRead?: number; reasoning?: number; model?: string }
-  | { type: "error"; error: string };
 
 const BLOCK_LABELS: Record<string, string> = {
   cell_identity: "细胞身份",
@@ -96,7 +82,8 @@ export class Cell {
   #abort: AbortController | undefined;
   #turnId: string | undefined;
   #pendingSteer: SessionRecord[] = [];
-  #reloadPending = false;
+  #handoffPending = false;
+  #applyQueue: Promise<unknown> = Promise.resolve();
 
   constructor(ctx: CellCtx) {
     this.ctx = ctx;
@@ -107,7 +94,7 @@ export class Cell {
     this.attachments = new AttachmentStore(this.vfs);
     this.tools = createTools({
       vfs: this.vfs,
-      apply: () => this.applyNow()
+      apply: (context) => this.applyNow({ fromTool: context !== undefined })
     });
   }
 
@@ -126,7 +113,8 @@ export class Cell {
     }
   }
 
-  async init(): Promise<void> {
+  /** Read the identity and open the current session without starting work. */
+  async load(): Promise<void> {
     try {
       const identity = JSON.parse(await this.vfs.readText("agent.json")) as { name?: unknown };
       if (typeof identity.name === "string" && identity.name !== "") this.name = identity.name;
@@ -134,9 +122,18 @@ export class Cell {
       // agent.json is optional at runtime; the site's name stands in
     }
     this.sessionId = (await this.sessions.current()) ?? (await this.sessions.create());
+  }
+
+  /** Install the prompt, refresh context blocks and recover an unfinished turn. */
+  async activate(): Promise<void> {
     await this.#ensurePrompt();
     await this.ensureContext();
     await this.#resumeIfNeeded();
+  }
+
+  async init(): Promise<void> {
+    await this.load();
+    await this.activate();
   }
 
   async #ensurePrompt(): Promise<void> {
@@ -228,7 +225,7 @@ export class Cell {
       text: `上一回合因${reason === "reload" ? "热替换" : "页面刷新或崩溃"}中断，现在继续。`,
       ...(silent ? { silent: true } : {})
     });
-    await this.sessions.append(this.sessionId, "turn/resume", { turnId, mode: "auto", reason });
+    await this.sessions.append(this.sessionId, "turn/resume", { turnId, mode: reason === "reload" ? "reload" : "auto", reason });
     void this.runTurn({ resume: true, turnId, reason });
   }
 
@@ -508,6 +505,7 @@ export class Cell {
     // Failed tool observations in this turn; compared with the cell's
     // maxFailures setting (BasicPolicy's max_failures_reached).
     let failures = 0;
+    let handoff = false;
 
     // Streaming drafts: a page that reloads mid-turn still shows what has
     // streamed so far. A finished message owns its draft by draftId.
@@ -603,10 +601,6 @@ export class Cell {
         if (result.toolCalls.length === 0) {
           if (result.text !== "") await this.sessions.append(this.sessionId, "turn/assistant", { text: result.text });
           await this.sessions.append(this.sessionId, "turn/end", { turnId, status: "done" });
-          this.running = false;
-          this.emit({ type: "turn", running: false });
-          this.emit({ type: "history" });
-          this.#maybeReload();
           return;
         }
 
@@ -616,7 +610,7 @@ export class Cell {
           this.emit({ type: "tool", phase: "call", name: call.name, arguments: call.arguments, toolCallId });
           await this.sessions.append(this.sessionId, "tool/call", { name: call.name, arguments: call.arguments, toolCallId });
           const tool = this.tools.byName.get(call.name);
-          let output: { text: string; isError?: boolean; reload?: boolean };
+          let output: { text: string; isError?: boolean; handoff?: boolean };
           if (!tool) {
             output = { text: `未知工具：${call.name}`, isError: true };
           } else {
@@ -639,10 +633,20 @@ export class Cell {
             ...(output.isError === true ? { isError: true } : {})
           });
           this.emit({ type: "tool", phase: "result", name: call.name, ok: output.isError !== true, preview: output.text, toolCallId });
-          if (output.reload === true) this.#reloadPending = true;
+          if (output.handoff === true) this.#handoffPending = true;
           if (output.isError === true) failures += 1;
           const failureLimit = view.config.maxFailures;
           if (typeof failureLimit === "number" && failures >= failureLimit) break;
+        }
+        if (this.#handoffPending) {
+          this.#handoffPending = false;
+          await this.sessions.append(this.sessionId, "turn/end", {
+            turnId,
+            status: "interrupted",
+            reason: "reload"
+          });
+          handoff = true;
+          return;
         }
         const failureLimit = view.config.maxFailures;
         if (typeof failureLimit === "number" && failures >= failureLimit) {
@@ -680,20 +684,17 @@ export class Cell {
       this.#turnId = undefined;
       this.emit({ type: "turn", running: false });
       this.emit({ type: "history" });
-      this.#maybeReload();
+      if (handoff) await this.ctx.finishHandoff();
     }
   }
 
-  #maybeReload(): void {
-    if (!this.#reloadPending) return;
-    this.#reloadPending = false;
-    this.ctx.requestReload();
-  }
-
-  async applyNow(): Promise<{ text: string; isError?: boolean; reload?: boolean }> {
-    const outcome = await applyChanges(this.vfs, this.ctx);
-    if (!outcome.ok) return { text: outcome.text, isError: true };
-    return { text: outcome.text, reload: true };
+  applyNow(options: { fromTool?: boolean } = {}): Promise<ApplyResult> {
+    const run = this.#applyQueue.then(async (): Promise<ApplyResult> => {
+      if (this.disposed) return { ok: false, isError: true, text: "宿主已退役，无法 apply" };
+      return applyChanges(this.vfs, this.ctx, options);
+    });
+    this.#applyQueue = run.catch(() => undefined);
+    return run;
   }
 
   async listSessions(): Promise<SessionSummary[]> {

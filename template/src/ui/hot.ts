@@ -1,8 +1,9 @@
 /**
- * In-place page updates: the first bundle creates the React root; a later
- * bundle (built by `apply`) renders its own App into the same root. Both
- * generations import the same vendor blob URLs, so they share one React
- * instance and the swap is a normal reconciliation instead of a reload.
+ * In-place page updates: the first page generation creates the React root; a
+ * later page generation (built by `apply`) renders its own App into the same
+ * root. Both import the same vendor blob URLs, so they share one React
+ * instance and the swap is a normal reconciliation instead of a reload. The
+ * host is a separate generation behind the site runtime and is not remounted.
  */
 import { createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";

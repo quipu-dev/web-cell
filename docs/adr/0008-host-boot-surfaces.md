@@ -16,7 +16,7 @@ cell 路由原先由宿主渲染常驻返回按钮、失败页和样式，而 ce
 
 1. cell 路由下宿主只渲染容器、加载面、加载失败面。加载面按读取闭包、构建、启动提示；失败面提供
    重新加载与回主页；成功挂载后两者隐藏。
-2. 返回主页控件由 cell 的 `src/shell/` 渲染，`src/ui/App.tsx` 通过 `ctx.goHome()` 调用宿主能力。
+2. 返回主页控件由 cell 的 `src/shell/` 渲染，`src/ui/App.tsx` 通过稳定 `cell` 接口的 `goHome()` 调用宿主能力（运行时由站点提供）。
    宿主不再渲染常驻返回按钮，旧 cell 不迁移，接受失去该按钮。
 3. 宿主 CSS 只匹配 `#home` 与启动面自己的 class/id；元素基线、`.empty` 与移动端输入尺寸移到
    `src/ui/base.css`。启动层在进入/离开 cell 时清空 `<style id="cell-style">`。

@@ -13,7 +13,8 @@
 1. 存储用 OPFS：`cells/<id>/` 是闭包与记忆；路径从细胞根算起，`cells/<other>/...` 可指向别的细胞。
    文件页的浏览器直接读写 OPFS，是外部修复通道。
 2. 细胞源码是 TypeScript/TSX，由站点启动层的 esbuild-wasm Worker 构建；Worker 直接读 OPFS，
-   入口 `src/ui/main.tsx`，插件解析相对导入、把裸说明符解析为预打包 vendor 的 blob URL。
+   插件解析相对导入、把裸说明符解析为预打包 vendor 的 blob URL。入口在 ADR 0011 拆成宿主
+   `src/host/main.ts` 与页面 `src/ui/main.tsx` 两个产物。
 3. `vendor/` 预打包 react / react-dom / react/jsx-runtime / react-dom/client / react-markdown /
    remark-gfm，随模板写入每个 cell；跨文件依赖用 `__VENDOR:` 占位符，加载时替换为 blob URL，
    保证跨代共用一个 React 实例（`hot.ts` 原地换 App 的前提）。

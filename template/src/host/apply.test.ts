@@ -93,6 +93,37 @@ describe("apply boundary check", () => {
     expect(noTokens).toContain("缺少 src/ui/tokens.css");
   });
 
+  it("keeps the page from runtime-importing the host and vice versa", async () => {
+    const pageImportsHost = await checkBoundary(
+      treeVfs(
+        base({
+          "src/host/cell.ts": "export const host = 1;\n",
+          "src/ui/App.tsx": 'import { host } from "../host/cell.js";\nexport const x = host;\n'
+        })
+      )
+    );
+    expect(pageImportsHost.some((line) => line.includes("页面不能运行时导入宿主"))).toBe(true);
+
+    const hostImportsPage = await checkBoundary(
+      treeVfs(
+        base({
+          "src/host/cell.ts": 'import Stage from "../stage/App.js";\nexport const host = Stage;\n'
+        })
+      )
+    );
+    expect(hostImportsPage.some((line) => line.includes("宿主不能运行时导入页面"))).toBe(true);
+
+    const typeOnly = await checkBoundary(
+      treeVfs(
+        base({
+          "src/host/cell.ts": "export type Host = { name: string };\nexport const host = 1;\n",
+          "src/ui/App.tsx": 'import type { Host } from "../host/cell.js";\nexport const x: Host | undefined = undefined;\n'
+        })
+      )
+    );
+    expect(typeOnly).toEqual([]);
+  });
+
   it("skips test files", async () => {
     const violations = await checkBoundary(
       treeVfs(base({ "src/shell/view.test.ts": 'import fs from "node:fs";\nexport const x = fs;\n' }))

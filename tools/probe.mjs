@@ -3,8 +3,10 @@
  *
  * Proves the vertical slice without a real model:
  *  1. create a cell from the template (OPFS);
- *  2. a turn whose tool calls write src/stage/App.tsx and apply -> the stage
- *     re-renders the new component after the turn;
+ *  2. a turn whose tool calls write src/stage/App.tsx and apply -> the page
+ *     offers an update, the reader clicks it, and the stage re-renders;
+ *  2b. changing host code and applying swaps the host immediately so the next
+ *     model step sees the new tool and a tool_catalog update;
  *  3. the js tool runs in a Worker, calls write() over the port, persists a file;
  *  4. a broken source fails apply, the old stage keeps rendering;
  *  5. a page reload keeps the cell, its source and its session in OPFS.
@@ -66,6 +68,11 @@ function startSite() {
 
 const STAGE_HELLO = `export default function Stage(_props: { cell: unknown }) {
   return <div style={{ padding: 24, fontSize: 20 }}>Hello from the cell</div>;
+}
+`;
+
+const STAGE_AUTO = `export default function Stage(_props: { cell: unknown }) {
+  return <div style={{ padding: 24, fontSize: 20 }}>Auto-updated cell</div>;
 }
 `;
 
@@ -240,6 +247,7 @@ function textEvents(text) {
 }
 
 const modelRequests = [];
+const modelToolSchemas = [];
 
 function startModel() {
   const server = createServer(async (req, res) => {
@@ -262,7 +270,14 @@ function startModel() {
     const body = JSON.parse(raw);
     const messages = body.messages ?? [];
     modelRequests.push(messages);
-    const last = messages[messages.length - 1];
+    modelToolSchemas.push(Array.isArray(body.tools) ? body.tools : []);
+    const isContextBlock = (message) =>
+      message?.role === "user" &&
+      typeof message.content === "string" &&
+      /^<softlet:(?!interjection)/.test(message.content);
+    let lastIndex = messages.length - 1;
+    while (lastIndex >= 0 && isContextBlock(messages[lastIndex])) lastIndex -= 1;
+    const last = messages[lastIndex];
     if (last && last.role === "tool") {
       sse(res, textEvents("完成。"));
       return;
@@ -277,7 +292,7 @@ function startModel() {
         : Array.isArray(last?.content)
           ? String(last.content.find((part) => part?.type === "text")?.text ?? "")
           : "";
-    if (text.includes("长任务")) {
+    if (text.includes("跑一个长任务")) {
       sse(
         res,
         toolCallEvents([
@@ -349,6 +364,33 @@ function startModel() {
         toolCallEvents([
           { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_HELLO } },
           { name: "verify", args: {} }
+        ])
+      );
+      return;
+    }
+    if (text.includes("加一个工具")) {
+      const code = [
+        "const marker = '  const byName = new Map(tools.map((tool) => [tool.name, tool]));';",
+        'const text = await read("src/host/tools.ts");',
+        'if (!text.includes("probe_extra")) {',
+        "  const injected = '  define(\"probe_extra\", \"probe extra tool\", { type: \"object\", additionalProperties: false, properties: {} }, \"probe extra\", [], async () => ({ text: \"probe\" }));\\n' + marker;",
+        '  if (!text.includes(marker)) throw new Error("tools marker missing");',
+        '  await write("src/host/tools.ts", text.replace(marker, injected));',
+        '}',
+        'return "ok";'
+      ].join("\n");
+      sse(res, toolCallEvents([
+        { name: "js", args: { code } },
+        { name: "apply", args: {} }
+      ]));
+      return;
+    }
+    if (text.includes("自动更新页面")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_AUTO } },
+          { name: "apply", args: {} }
         ])
       );
       return;
@@ -472,6 +514,11 @@ async function waitFor(cdp, description, expression, timeoutMs = Number(process.
 function assert(condition, message) {
   if (!condition) throw new Error(`assertion failed: ${message}`);
   console.log(`  ok: ${message}`);
+}
+
+async function clickPageUpdate(cdp, description = "page update prompt") {
+  await waitFor(cdp, description, `!!document.querySelector(".cell-stale button")`);
+  await cdp.evaluate(`document.querySelector(".cell-stale button").click()`);
 }
 
 async function main() {
@@ -599,16 +646,78 @@ async function main() {
     const closed = JSON.parse(failClosed);
     assert(closed.badError !== "" && closed.goodError === "", "invalid settings.json fails closed instead of falling back");
 
-    console.log("2. turn 1: write stage + apply -> stage re-renders");
+    console.log("2. turn 1: write stage + apply -> page update is offered, not applied automatically");
+    await cdp.evaluate(`window.__probePageMarker = "kept-across-page-update"`);
     await cdp.evaluate(`window.__webCell.cell.send("把页面改成 hello")`);
+    await waitFor(cdp, "stage rebuild offers the update prompt", `!!document.querySelector(".cell-stale button")`);
+    const beforeUpdate = await cdp.evaluate(`document.querySelector(".stage").textContent`);
+    assert(!beforeUpdate.includes("Hello from the cell"), "the old page stays on screen until the reader clicks update");
+    await cdp.evaluate(`document.querySelector(".cell-stale button").click()`);
     await waitFor(
       cdp,
       "stage shows Hello from the cell",
       `document.querySelector(".stage") && document.querySelector(".stage").textContent.includes("Hello from the cell")`
     );
+    assert(
+      await cdp.evaluate(`window.__probePageMarker === "kept-across-page-update"`),
+      "an in-place page update does not reload the document"
+    );
     await waitFor(cdp, "turn 1 settled", "window.__webCell && window.__webCell.cell.running === false");
     const turn1Done = await cdp.evaluate(`(async () => (await window.__webCell.cell.records()).some(r => r.type === "message/assistant" && r.data.text === "完成。"))()`);
     assert(turn1Done, "final assistant text is recorded in the session");
+    await waitFor(cdp, "update prompt cleared", `!document.querySelector(".cell-stale button")`);
+
+    console.log("2b. apply swaps the host immediately: the next model step sees the new tool");
+    const hostRequestsBefore = modelRequests.length;
+    await cdp.evaluate(`window.__probeHostMarker = "kept-across-host-swap"`);
+    await cdp.evaluate(`window.__webCell.cell.send("加一个工具")`);
+    await waitFor(
+      cdp,
+      "host apply result reports the new tool",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "tool/result" && r.data.name === "apply" && r.data.ok !== false && String(r.data.preview).includes("新增工具：probe_extra")))()`
+    );
+    await waitFor(
+      cdp,
+      "handoff turn resumed and finished",
+      `(async () => {
+        const records = await window.__webCell.cell.records();
+        const applied = records.find((r) => r.type === "message/tool" && r.data.name === "apply" && String(r.data.text).includes("probe_extra"));
+        const index = applied ? records.indexOf(applied) : -1;
+        return index >= 0 && records.slice(index + 1).some((r) => r.type === "turn/resume") &&
+          records.slice(index + 1).some((r) => r.type === "message/assistant" && r.data.text === "完成。") &&
+          !window.__webCell.cell.running;
+      })()`
+    );
+    assert(
+      await cdp.evaluate(`window.__probeHostMarker === "kept-across-host-swap"`),
+      "a host generation swap keeps the page's JavaScript alive"
+    );
+    assert(
+      await cdp.evaluate(`window.__webCell.cell.tools.byName.has("probe_extra")`),
+      "the running host is the new generation"
+    );
+    const hostRequests = modelRequests.slice(hostRequestsBefore);
+    assert(
+      hostRequests.length > 0,
+      "the calling turn continues into a new model request after the handoff"
+    );
+    const hostSchemas = modelToolSchemas.slice(hostRequestsBefore);
+    assert(
+      hostSchemas.some((tools) =>
+        tools.some((tool) => (tool.function?.name ?? tool.name) === "probe_extra")
+      ),
+      "the next model request carries the new tool schema"
+    );
+    const newToolResult = hostRequests.some((messages) => messages.some((m) => m.role === "tool" && String(m.content).includes("probe_extra")));
+    assert(newToolResult, "the model sees the apply result in the resumed request");
+    const toolCatalogUpdate = hostRequests.some((messages) =>
+      messages.some((m) => typeof m.content === "string" && m.content.includes('<softlet:update kind="tool_catalog">') && m.content.includes("probe_extra"))
+    );
+    assert(toolCatalogUpdate, "the resumed request carries a tool_catalog update block");
+    assert(
+      await cdp.evaluate(`!document.querySelector(".cell-stale button")`),
+      "a host-only rebuild does not offer a page update"
+    );
 
     console.log("3. turn 2: js tool runs in a Worker and writes a file");
     await cdp.evaluate(`window.__webCell.cell.send("用 js 写一个文件")`);
@@ -929,7 +1038,7 @@ async function main() {
       await cdp.evaluate(`(async () => {
         const records = await window.__webCell.cell.records();
         const interrupt = records.find((r) => r.type === "turn/interrupt");
-        const resume = records.find((r) => r.type === "turn/resume" && r.data.mode === "auto");
+        const resume = records.find((r) => r.type === "turn/resume" && r.data.mode === "auto" && r.data.reason === "crash");
         const toolNote = records.find(
           (r) => r.type === "message/tool" && r.data.isError === true && String(r.data.text).includes("结果未知")
         );
@@ -1127,6 +1236,7 @@ async function main() {
     assert(true, "a tarball failing integrity is rejected before it is stored");
 
     await cdp.evaluate(`window.__webCell.cell.send("用依赖")`);
+    await clickPageUpdate(cdp, "dependency page rebuild offers the update prompt");
     await waitFor(
       cdp,
       "stage renders dependency output",
@@ -1134,6 +1244,34 @@ async function main() {
     );
     await waitFor(cdp, "deps stage settled", "window.__webCell && window.__webCell.cell.running === false");
     assert(true, "stage imports installed packages and shares the vendor React instance");
+
+    console.log("10b. automatic page updates wait for the turn and need no click");
+    const autoSet = await cdp.evaluate(`(() => {
+      const button = [...document.querySelectorAll('.cell-segmented [role="radio"]')].find((item) => item.textContent === "自动更新界面");
+      if (!button) return "";
+      button.click();
+      return localStorage.getItem("cell.autoupdate") ?? "";
+    })()`);
+    assert(autoSet === "1", "the settings choice is stored in this browser");
+    await cdp.evaluate(`window.__probeAutoMarker = "kept"`);
+    await cdp.evaluate(`window.__webCell.cell.send("自动更新页面")`);
+    await waitFor(
+      cdp,
+      "stage auto-updates",
+      `document.querySelector(".stage") && document.querySelector(".stage").textContent.includes("Auto-updated cell")`
+    );
+    await waitFor(cdp, "auto update turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    assert(
+      await cdp.evaluate(`window.__probeAutoMarker === "kept" && !document.querySelector(".cell-stale button")`),
+      "the page updates in place after the stream ends and offers no manual prompt"
+    );
+    const manualSet = await cdp.evaluate(`(() => {
+      const button = [...document.querySelectorAll('.cell-segmented [role="radio"]')].find((item) => item.textContent === "手动更新界面");
+      if (!button) return "";
+      button.click();
+      return localStorage.getItem("cell.autoupdate") ?? "";
+    })()`);
+    assert(manualSet === "0", "manual updates can be restored for the next build");
 
     console.log("11. verify: TypeScript type check in a Worker, independent from apply");
     const verifyDeps = JSON.parse(
@@ -1393,6 +1531,18 @@ async function main() {
           `JSON.stringify({ hash: location.hash, error: document.querySelector("#cell-error")?.textContent ?? "", body: document.body.innerText.slice(0, 600) })`
         );
         console.error("page state:", state);
+        const detail = await cdp.evaluate(`(async () => {
+          const cell = window.__webCell && window.__webCell.cell;
+          if (!cell) return "no cell";
+          const records = await cell.records().catch(() => []);
+          return JSON.stringify({
+            tools: cell.tools ? [...cell.tools.byName.keys()] : [],
+            running: cell.running,
+            sessionId: cell.sessionId,
+            records: records.slice(-30)
+          });
+        })()`);
+        console.error("detail:", detail);
       } catch {
         // ignore
       }

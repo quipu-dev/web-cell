@@ -1,6 +1,7 @@
 /**
- * Build worker: bundles `cells/<id>/src/ui/main.tsx` with esbuild-wasm, reading
- * the cell's files straight from OPFS. Bare imports resolve to the cell's
+ * Build worker: bundles the host entry (`cells/<id>/src/host/main.ts`) and the
+ * page entry (`cells/<id>/src/ui/main.tsx`) with esbuild-wasm, reading the
+ * cell's files straight from OPFS. Bare imports resolve to the cell's
  * prebundled vendor blob URLs (passed in by the page), so every generation
  * shares one React instance.
  */
@@ -112,7 +113,8 @@ self.onmessage = async (event) => {
       }
     };
     const result = await esbuild.build({
-      entryPoints: ["src/ui/main.tsx"],
+      entryPoints: { host: "src/host/main.ts", page: "src/ui/main.tsx" },
+      entryNames: "[name]",
       bundle: true,
       write: false,
       format: "esm",
@@ -126,14 +128,16 @@ self.onmessage = async (event) => {
       plugins: [plugin]
     });
     const files = result.outputFiles ?? [];
-    const js = files.find((file) => file.path.endsWith(".js"))?.text ?? "";
-    const css = files.find((file) => file.path.endsWith(".css"))?.text ?? "";
+    const byName = (name, ext) => files.find((file) => file.path.endsWith(`/${name}.${ext}`))?.text ?? "";
+    const host = byName("host", "js");
+    const page = byName("page", "js");
+    const css = byName("page", "css");
     const warnings = (result.warnings ?? []).map(formatMessage).join("\n");
-    if (js === "") {
-      self.postMessage({ id, ok: false, log: `构建没有产出 JS\n${warnings}` });
+    if (host === "" || page === "") {
+      self.postMessage({ id, ok: false, log: `构建没有产出宿主或页面 JS\n${warnings}` });
       return;
     }
-    self.postMessage({ id, ok: true, js, css, log: warnings });
+    self.postMessage({ id, ok: true, host, page, css, log: warnings });
   } catch (error) {
     const errors = Array.isArray(error?.errors) ? error.errors : [];
     const log = errors.length > 0 ? errors.map(formatMessage).join("\n") : error?.message ?? String(error);

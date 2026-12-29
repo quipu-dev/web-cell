@@ -26,7 +26,7 @@ const PREAMBLE = "你是这个软件细胞的构建者：整个细胞（浏览�
 
 const UNIVERSAL_RULES = [
   "只改用户要求的东西。用户没说「顺便」，就不要顺手加功能。",
-  "源码是当前状态；改完源码后调用 apply 构建并热替换，运行中的 cell 立即换上新代码。写错了再改，工具报错会出现在下一轮上下文里。",
+  "源码是当前状态；改完源码后调用 apply：宿主立即换新，下一次模型请求使用新工具，调用它的回合交给新宿主继续；页面变化只提示读者点「更新」。写错了再改，工具报错会出现在下一轮上下文里。",
   "失败是反馈：读错误、再决定下一步；不要为了「确认」反复读同一个文件。",
   "没有 Node、没有 shell、没有文件系统进程：执行代码用 js 工具（Web Worker 里的 JS）。",
   "机器配置在 OPFS 的 config/（AGENTS.md、models.json、settings.json、credentials.env），由主页编辑；细胞的本地配置是 config.json（model pin 与 maxFailures）。",
@@ -50,7 +50,7 @@ function identityBlock(env: CellEnv): string {
     `- 细胞 id：${env.cellId}`,
     `- 根目录（OPFS 闭包，可自改）：cells/${env.cellId}（工具里的相对路径从这里算起）`,
     "- 记忆：data/（会话 JSONL 与运行日志，明文）",
-    "- 入口：src/ui/main.tsx（esbuild 打包后挂载页面；导出 mount(container, ctx)）",
+    "- 入口：宿主 src/host/main.ts（导出 createHost(ctx)）与页面 src/ui/main.tsx（导出 mount(container, cell)，cell 是站点运行时的稳定接口）；两个产物分别构建，宿主立即热换，页面由读者点「更新」",
     "- 源码：src/ 下（TypeScript/TSX，无外部构建步骤；改完 apply 即热换）：host/ 宿主与协议、shell/ harness 外壳、stage/ 页面正文",
     "- 界面二分：src/stage/App.tsx 是这个细胞自己的页面（默认空）；src/shell/ 是对话面板外壳；样式 token 只在 src/ui/tokens.css",
     "- 文档：`docs/whitepaper.md` 规定性质；`docs/cell.md` 是运行契约；`AGENTS.md` 是本细胞约定",

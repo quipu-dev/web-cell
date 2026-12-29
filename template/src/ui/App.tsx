@@ -16,11 +16,20 @@ import {
 } from "../shell/index.js";
 import { applyChatEvent } from "./live.js";
 import { applyTheme, readTheme, saveTheme } from "./theme.js";
-import type { Cell, CellEvent } from "../host/cell.js";
-import type { CellCtx } from "../host/ctx.js";
+import type { CellApi, CellEvent } from "../contract.js";
 import Stage from "../stage/App.js";
 
 const NO_JOBS: JobSummary[] = [];
+const AUTO_UPDATE_KEY = "cell.autoupdate";
+
+/** Off unless the reader opted in: updates otherwise wait for one click. */
+function readAutoUpdate(): boolean {
+  try {
+    return localStorage.getItem(AUTO_UPDATE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function eventToChat(event: CellEvent): Parameters<typeof applyChatEvent>[1] | undefined {
   if (event.type === "delta") return event.delta;
@@ -51,18 +60,22 @@ function eventToChat(event: CellEvent): Parameters<typeof applyChatEvent>[1] | u
   return undefined;
 }
 
-export function App(props: { ctx: CellCtx; cell: Cell }) {
-  const { ctx, cell } = props;
+export function App(props: { cell: CellApi }) {
+  const { cell } = props;
   const [config, setConfig] = useState<Config | undefined>(undefined);
   const [catalog, setCatalog] = useState<Catalog | undefined>(undefined);
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [current, setCurrent] = useState(cell.sessionId);
   const [items, setItems] = useState<Item[]>([]);
-  const [streaming, setStreaming] = useState(false);
-  const [running, setRunning] = useState(false);
+  const [streaming, setStreaming] = useState(cell.running);
+  const [running, setRunning] = useState(cell.running);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [updateState, setUpdateState] = useState(() => cell.pageUpdate());
+  const [autoUpdate, setAutoUpdate] = useState(readAutoUpdate);
+  const [autoFailed, setAutoFailed] = useState(false);
   const alive = useRef(true);
+  const updatingRef = useRef(false);
 
   const refreshConfig = useCallback(async () => {
     const [nextConfig, nextCatalog] = await Promise.all([cell.getConfig(), cell.getCatalog()]);
@@ -102,12 +115,22 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
       const chat = eventToChat(event);
       if (chat !== undefined) setItems((previous) => applyChatEvent(previous, chat));
     });
+    const unsubscribeUpdate = cell.onPageUpdate((state) => {
+      setUpdateState(state);
+      if (state.available) setAutoFailed(false);
+    });
+    // A page generation can mount between an event and its subscription; take
+    // one sample after subscribing so no update or turn state is missed.
+    setUpdateState(cell.pageUpdate());
+    setStreaming(cell.running);
+    setRunning(cell.running);
     void reloadHistory();
     void refreshSessions();
     void refreshConfig();
     return () => {
       alive.current = false;
       unsubscribe();
+      unsubscribeUpdate();
     };
   }, [cell, reloadHistory, refreshSessions, refreshConfig]);
 
@@ -193,13 +216,58 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
     await refreshConfig();
     return saved;
   };
+  const applyUpdate = useCallback(async (): Promise<void> => {
+    if (updatingRef.current) return;
+    updatingRef.current = true;
+    try {
+      await cell.updatePage();
+      setUpdateState(cell.pageUpdate());
+      setAutoFailed(false);
+    } catch (failure) {
+      setAutoFailed(true);
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      updatingRef.current = false;
+    }
+  }, [cell]);
+
+  // Automatic updates wait for a safe point: while a turn streams its events
+  // own the transcript, so the swap happens when the stream ends.
+  useEffect(() => {
+    if (!updateState.available || !autoUpdate || streaming || autoFailed) return;
+    void applyUpdate();
+  }, [updateState.available, autoUpdate, streaming, autoFailed, applyUpdate]);
+
   const apply = async (): Promise<{ ok: boolean; revision?: number; log?: string }> => {
     const result = await cell.applyNow();
-    if (result.isError === true) throw new Error(result.text);
-    return { ok: true, log: result.text };
+    if (result.ok !== true) throw new Error(result.text);
+    setUpdateState(cell.pageUpdate());
+    return {
+      ok: true,
+      ...(result.revision === undefined ? {} : { revision: result.revision }),
+      log: result.text
+    };
   };
 
-  const status = useMemo(() => hostStatus({ connected: true, now: Date.now() }), []);
+  const autoHandles = autoUpdate && !autoFailed;
+  const stale: "apply" | undefined = updateState.available && !autoHandles ? "apply" : undefined;
+  const status = useMemo(
+    () => hostStatus({ connected: true, ...(stale === undefined ? {} : { stale }), now: Date.now() }),
+    [stale]
+  );
+  const onStatusAction = (): void => {
+    if (status.action === "update") void applyUpdate();
+    else if (status.action === "reload") window.location.reload();
+  };
+  const onAutoUpdate = (value: boolean): void => {
+    setAutoUpdate(value);
+    setAutoFailed(false);
+    try {
+      localStorage.setItem(AUTO_UPDATE_KEY, value ? "1" : "0");
+    } catch {
+      // private mode: the choice holds for this page
+    }
+  };
   const changeTheme = (next: Theme): void => {
     setTheme(next);
     applyTheme(next);
@@ -274,10 +342,10 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
         }}
         status={status}
         onConfigRefresh={refreshConfig}
-        onStatusAction={() => undefined}
-        autoUpdate={false}
-        onAutoUpdate={() => undefined}
-        onHome={() => ctx.goHome()}
+        onStatusAction={onStatusAction}
+        autoUpdate={autoUpdate}
+        onAutoUpdate={onAutoUpdate}
+        onHome={() => cell.goHome()}
         onSaveModel={saveModel}
         onFollowDefault={followDefault}
         onSaveDefaults={saveDefaults}

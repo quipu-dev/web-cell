@@ -13,7 +13,7 @@ import {
 } from "./deps.js";
 import { Verifier } from "./verify.js";
 
-export type ToolResult = { text: string; isError?: boolean; reload?: boolean };
+export type ToolResult = { text: string; isError?: boolean; handoff?: boolean };
 
 export type ToolContext = { signal: AbortSignal; turnId: string; toolCallId: string };
 
@@ -190,7 +190,7 @@ function runJs(
 
 export type ToolDeps = {
   vfs: Vfs;
-  apply: () => Promise<ToolResult>;
+  apply: (context?: ToolContext) => Promise<ToolResult>;
 };
 
 export function createTools(deps: ToolDeps): {
@@ -313,14 +313,17 @@ export function createTools(deps: ToolDeps): {
 
   define(
     "apply",
-    "让源码改动生效：校验 src/ 边界并构建 TypeScript，成功后热替换正在运行的代码（必须调用它，改动的源码才会生效）。构建失败时旧代码继续服务，错误回到下一轮上下文。",
+    "让源码改动生效：校验 src/ 边界并构建 TypeScript 的宿主与页面两个产物。宿主立即热替换，下一次模型请求使用新工具与更新后的上下文；调用 apply 的这个回合在当前步骤结束时交给新宿主继续。页面构建由读者点「更新」就地换新，不自动刷新。必须调用 apply，改动的源码才会生效；构建失败或新宿主加载失败时旧代码继续服务，错误回到下一轮上下文。",
     { type: "object", additionalProperties: false, properties: {} },
-    "校验并构建 src/，热替换正在运行的代码；改完源码必须调用它。",
+    "校验并构建宿主与页面，立即热替换宿主；调用它的回合交给新宿主继续；页面由读者点「更新」。",
     [
       "改了 src/ 下源码后调用 apply；失败时旧代码继续服务，错误回到下一轮上下文。",
-      "apply 会在当前回合结束后切换到新代码，不需要再发消息确认。"
+      "apply 成功后宿主立即换代：调用它的这个回合下次模型请求就使用新工具，不需要再发消息确认；结果里返回新工具表和增删。",
+      "试图作为第二次模型请求载体的工具调用不要和 apply 同批放在 apply 之后：同批剩余调用仍由旧宿主执行。最好让 apply 单独一批。",
+      "页面不会自动刷新：面板顶部会提示「更新」，由读者点击就地换新；auto 模式由读者在设置里开启。",
+      "源码与产物没有变化时 apply 返回 unchanged，不写快照、不换宿主、不提示页面。"
     ],
-    async () => deps.apply()
+    async (_args, context) => deps.apply(context)
   );
 
   define(

@@ -2,9 +2,11 @@
 
 - **闭包**：`cells/<id>/` 下的全部文件（`src/`、`docs/`、`catalog/`、`AGENTS.md`、`agent.json`、`vendor/`、`deps.json`），在浏览器 OPFS 里。
 - **记忆**：`data/`（`sessions/<id>/session.jsonl`、`sessions/current`、`run.log`、`config.json`）。
-- **快照**：`generations/<n>/`（`src/` 与 `AGENTS.md`，保留最近 3 代）。
-- **构建**：站点启动层用 esbuild-wasm 把 `src/ui/main.tsx` 打成 ESM bundle；`vendor/` 里的 react、react-dom、react-markdown、remark-gfm 预打包文件与 `deps.json` 指向的依赖 chunk（`vendor/deps/<name>.js`）作为 external 引用，跨代共用同一实例。
-- **界面**：`src/ui/base.css` 提供元素基线，`src/ui/tokens.css` 定义主题变量；返回主页按钮在 `src/shell/`，调用 `ctx.goHome()`。站点启动层只保留加载中与加载失败面，不给 cell 节点套样式。
-- **采纳**：`apply` 校验边界并构建成功后，当前回合结束由启动层导入新 bundle、调用 `mount(container, ctx)`，新 App 渲染进同一个 React root；失败时旧 bundle 继续服务。
+- **快照**：`generations/<n>/`（`src/` 与 `AGENTS.md`，保留最近 3 代；产物没变时不写）。
+- **构建**：站点启动层用 esbuild-wasm 分别打包宿主入口 `src/host/main.ts`（`createHost(ctx)`）与页面入口 `src/ui/main.tsx`（`mount(container, cell)`）；`vendor/` 里的 react、react-dom、react-markdown、remark-gfm 预打包文件与 `deps.json` 指向的依赖 chunk（`vendor/deps/<name>.js`）作为 external 引用，跨代共用同一实例。宿主不碰 DOM，页面不导入宿主代码；两端只共享 `src/contract.ts` 的类型。
+- **运行时代理**：站点持有当前宿主与当前页面，向页面暴露稳定的 `cell` 接口（`CellApi`）。宿主换代不重挂页面；页面换代不动宿主。宿主只通过 `createHost` 收到的 `ctx` 构建、安装新代、完成回合交接与回主页。
+- **界面**：`src/ui/base.css` 提供元素基线，`src/ui/tokens.css` 定义主题变量；返回主页按钮在 `src/shell/`，调用 `cell.goHome()`。站点启动层只保留加载中与加载失败面，不给 cell 节点套样式。页面换代后重新读取宿主更新后的会话与配置；现有草稿、面板与展开状态继续由 `sessionStorage` 保留。
+- **采纳**：`apply` 校验边界并构建两个产物。宿主立即热替换：调用 `apply` 的那个回合在当前工具步骤结束后写 `turn/end {status:"interrupted", reason:"reload"}`，由新宿主以 `turn/resume` 继续同一回合；下一次模型请求使用新工具集，`tool_catalog` 与 `project_instructions` 的变化作为上下文更新块追加。其它回合不被打断；页面出的 `apply` 在有回合运行时等回合结束后再激活新宿主。页面产物变化只让运行时记录待更新页面并发出提示，读者点「更新」后才导入新页面并换进同一个 React root；失败时旧页面保留。构建失败、新宿主导入或激活失败、源码与产物都没变时旧代码继续，错误回到工具结果（没变时返回 unchanged）。
+- **页面提醒**：沿用 shell 的 `HostStatus`：面板顶部显示「界面已更新，可以就地更新」与「更新」按钮，浮球显示过期状态。设置页的「自动更新界面」存于浏览器 `localStorage`（默认关闭）；开启后等流式回合结束再换页面，失败退回手动提示。
 - **工具**：`read` / `write` / `edit` / `list` / `js` / `apply` / `deps` / `verify`。`js` 在 Web Worker 里执行，注入同一套 `read/write/edit/list/log`；没有硬超时，模型可传 `timeout`，用户可停止回合，也可在运行中的 `js` 工具行上单次停止该调用（`cell.cancelTool(toolCallId)`，回合继续、结果记为中断）。`verify` 在 Worker 里用 TypeScript 做 `tsc --noEmit` 类型检查（站点静态资源 `/ts/` 提供编译器、lib 与 React 类型；`deps.json` 里的依赖按 `any` 处理；只查类型，不构建、不换代码）。`deps` 管理 npm 依赖：registry 元数据 + tarball、integrity 校验、递归 `dependencies`、esbuild-wasm 打包为单个 ESM chunk 写进 `vendor/deps/` 并更新 `deps.json`（含版本、integrity、chunk、external、依赖闭包）；react 等保持 external。同一包名只保留一个版本，包内依赖范围冲突报错；只支持包根入口。
 - **配置**：机器级在 OPFS `config/`（`AGENTS.md` 进入 `project_instructions` 块、`models.json` 服务目录、`settings.json` 默认选择、`credentials.env` 密钥），主页「机器配置」可编辑；细胞级是 `cells/<id>/config.json`（可选完整 `model` pin 与 `maxFailures`）。解析顺序：代码默认 ← 机器默认 ← 细胞 pin；`settings.json` 选不到时 fail closed，不回落官方端点。整包导出（zip）包含整个细胞文件夹（含 `config.json` 与二进制附件）。同一回合里失败的工具结果累计达到 `maxFailures` 次（正整数或 `"off"`，默认 4）时，本轮以 `max_failures_reached` 失败结束。

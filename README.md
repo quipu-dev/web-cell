@@ -2,7 +2,7 @@
 
 **A pure-frontend Softlet cell that grows in your browser.**
 
-web-cell 把 [Softlet](https://github.com/quipu-dev/softlet) 的 cell 模型带到一个静态站点里：没有后端、没有 Node 进程、没有数据库。一个 cell 的源码、依赖、会话、快照和附件都放在浏览器的 OPFS 里；用户和它对话，agent 直接修改这个 cell 的 TypeScript 源码，在浏览器内构建，并热替换当前页面。
+web-cell 把 [Softlet](https://github.com/quipu-dev/softlet) 的 cell 模型带到一个静态站点里：没有后端、没有 Node 进程、没有数据库。一个 cell 的源码、依赖、会话、快照和附件都放在浏览器的 OPFS 里；用户和它对话，agent 直接修改这个 cell 的 TypeScript 源码，在浏览器内构建；宿主立即换新，页面构建就绪后提示读者就地更新。
 
 站点的固定入口是三个页面：**细胞**（打开、新建和备份细胞）、**文件**（直接编辑浏览器保存的文件）、**设置**（模型、存储和新建细胞模板）。
 
@@ -12,7 +12,7 @@ web-cell 把 [Softlet](https://github.com/quipu-dev/softlet) 的 cell 模型带�
 
 ## 你能做什么
 
-- **边用边长**：cell 的页面不是预先写好的应用。`src/stage/App.tsx` 默认是空的，agent 在对话里根据需求写 React/TypeScript，`apply` 之后页面就在当前标签页里更新。
+- **边用边长**：cell 的页面不是预先写好的应用。`src/stage/App.tsx` 默认是空的，agent 在对话里根据需求写 React/TypeScript；`apply` 后宿主与工具立即换新，页面则在读者点「更新」后就地换新。
 - **对话、会话与停止**：流式回复、运行中插话、停止整个回合，或在单个 `js` 工具运行时只停止那次调用。会话是记忆，不是源码；切换会话不会改变页面。
 - **依赖与类型**：`deps` 从 npm registry 安装包并在浏览器里打包进 `vendor/deps/`；`verify` 在 Worker 里用 TypeScript 检查 `src/`。
 - **不离开浏览器**：没有服务器进程，不需要把代码上传到构建服务。没有 Node 运行时、系统 shell 或服务器端文件系统；执行环境是页面和 Web Worker。
@@ -50,11 +50,11 @@ system/template/        站点缓存的新建 cell 模板快照
 
 1. **站点启动层**（`site/`）是静态站点：细胞、文件、设置页面，模板缓存、构建 Worker、加载面与失败面。它不导入任何 cell 代码。
 2. **新建 cell**：从模板快照复制到 OPFS 的 `cells/<id>/`，改写 `agent.json`；模板不完整时先下载到 `system/template/`。
-3. **打开 cell**：读取 cell 自己的 vendor，在 Worker 里用 esbuild-wasm 构建 `src/ui/main.tsx`，然后把 bundle 挂载进页面。页面上的正文、浮球、面板和返回主页按钮都由 cell 源码渲染。
+3. **打开 cell**：读取 cell 自己的 vendor，在 Worker 里用 esbuild-wasm 分别构建宿主入口 `src/host/main.ts` 与页面入口 `src/ui/main.tsx`。站点把宿主与页面作为两代分别装入：宿主不碰 DOM，页面拿到站点运行时的稳定 cell 接口；正文、浮球、面板和返回主页按钮都由页面源码渲染。
 4. **对话**：agent 通过 `read` / `write` / `edit` / `list` / `js` / `apply` / `deps` / `verify` 工作。`read`、`write`、`edit`、`list` 是同一套 VFS 的快捷方式；`js` 在 Web Worker 里执行；`verify` 跑 `tsc --noEmit`；`deps` 安装 npm 包。
-5. **采纳**：源文件写入立即落到 OPFS，但页面只在 `apply` 成功后更新。`apply` 检查模块导入边界、构建 bundle、写一代快照，并在当前回合结束时热替换页面；构建失败时旧页面继续服务。
+5. **采纳**：源文件写入立即落到 OPFS。`apply` 检查模块导入边界、构建宿主与页面、比较产物摘要、写一代快照。宿主立即热替换：调用 `apply` 的回合在当前工具步骤结束后交给新宿主继续，下一次模型请求使用新工具与更新后的上下文；页面构建只标记待更新，读者在面板顶部点「更新」后就地换新（可在设置里改为回合结束后自动）。构建失败时旧代码继续服务。
 
-站点与 cell 之间只有少量契约：站点提供文件/存储、构建能力、`goHome()` 和启动界面；cell 的可见界面归 cell 自己。站点 CSS 不匹配 cell 节点，cell 自带元素基线（`src/ui/base.css`）。站点不导入 cell 代码，也不提供升级通道：模板更新只影响之后新建的 cell，已有 cell 是冻结副本。
+站点与 cell 之间只有少量契约：站点提供文件/存储、构建能力、稳定的 `cell` 调用面、`goHome()` 和启动界面；cell 的可见界面归 cell 自己。页面源码不运行时导入宿主，宿主不导入页面，两端只用 `src/contract.ts` 的类型互认。站点 CSS 不匹配 cell 节点，cell 自带元素基线（`src/ui/base.css`）。站点不导入 cell 代码，也不提供升级通道：模板更新只影响之后新建的 cell，已有 cell 是冻结副本。
 
 ## 快速开始
 
@@ -63,7 +63,7 @@ system/template/        站点缓存的新建 cell 模板快照
 1. 打开 [softlet.pages.dev](https://softlet.pages.dev)（或自己部署的站点）。
 2. 在「设置」里填一个模型服务、模型名和 API Key。
 3. 新建 cell。首次进入站点页面时会预取模板；创建成功后留在细胞列表，从列表打开。
-4. 在对话面板里描述你想让页面变成什么，agent 会修改 `src/` 并在 `apply` 后更新页面。
+4. 在对话面板里描述你想让页面变成什么，agent 会修改 `src/`；`apply` 后宿主与工具立即换新，页面构建就绪时面板顶部出现「更新」，点击就地换新。
 
 模型请求由浏览器直接发往配置的 `baseURL`，端点需要允许跨域请求（或者由你自己提供一个支持 CORS 的代理）。数据只存在当前 origin 的 OPFS；换域名、换部署预览地址或清除站点数据都会得到另一套数据。
 
@@ -98,8 +98,8 @@ pnpm deploy     # 构建并用 wrangler 部署到 Cloudflare Pages
 
 | 路径 | 作用 |
 |---|---|
-| `site/` | 启动层：细胞、文件、设置页面，模板缓存、OPFS 适配、路由、esbuild-wasm Worker、依赖打包 Worker、类型检查 Worker、cell 加载与换代 |
-| `template/` | 种子 cell：`src/host`（存储、会话、模型、工具、apply）、`src/ui`（页面胶水、元素基线、tokens）、`src/shell`（对话面板外壳）、`src/stage`（正文，默认空） |
+| `site/` | 启动层：细胞、文件、设置页面，模板缓存、OPFS 适配、路由、esbuild-wasm Worker、依赖打包 Worker、类型检查 Worker、cell 运行时代理与宿主/页面换代 |
+| `template/` | 种子 cell：`src/host`（存储、会话、模型、工具、apply；入口 `main.ts`）、`src/ui`（页面胶水、元素基线、tokens；入口 `main.tsx`）、`src/shell`（对话面板外壳）、`src/stage`（正文，默认空）、`src/contract.ts`（稳定调用面类型） |
 | `scripts/build.mjs` | 产出 `dist/site/`：拷贝站点与模板、生成带版本和逐文件 SHA-256 的模板清单、预打包 React 等 vendor、拷贝 esbuild-wasm |
 | `tools/probe.mjs` | 端到端探针：Node 静态服务器 + stub 模型 + headless Chrome（CDP） |
 | `docs/adr/` | 架构决策记录 |

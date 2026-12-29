@@ -1,24 +1,22 @@
 /**
- * The bundle's entry. The site imports the built entry as a module and calls
- * `mount(container, ctx)`; a later generation calls it again with the same
- * container, and React swaps the App in place.
+ * Page entry. The site imports this module for each page generation and calls
+ * `mount(container, cell)`. The host is already running behind the stable cell
+ * runtime; a later page generation renders into the same React root, and the
+ * host is left alone.
  */
 import "./tokens.css";
 import "./base.css";
 import "./stage.css";
 import { App } from "./App.js";
 import { mountPage } from "./hot.js";
-import { createCell } from "../host/cell.js";
-import type { CellCtx } from "../host/ctx.js";
+import type { CellApi } from "../contract.js";
 
-export async function mount(container: Element, ctx: CellCtx): Promise<{ dispose(): void }> {
-  const cell = createCell(ctx);
-  await cell.init();
-  (globalThis as Record<string, unknown>).__webCell = { cell, ctx };
-  mountPage(App as never, container, { ctx, cell });
+export async function mount(container: Element, cell: CellApi): Promise<{ dispose(): void }> {
+  (globalThis as Record<string, unknown>).__webCell = { cell };
+  mountPage(App as never, container, { cell });
   return {
     dispose() {
-      cell.dispose();
+      // React's unmount cleans the page's subscriptions; the runtime owns the host.
     }
   };
 }
