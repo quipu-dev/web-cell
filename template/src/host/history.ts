@@ -1,9 +1,14 @@
 /**
- * Session records → the shell's `Item[]`. A simplified projection of the Node
- * host's history: it keeps the shapes the shell renders (user, assistant,
- * thinking, tool call/result, context blocks, usage, notices and turn
- * lifecycle) and drops draft reuse, which only matters for a page that reloads
- * mid-turn.
+ * Session records → the shell's `Item[]`.
+ *
+ * A streaming turn writes `assistant/partial` snapshots so a page that reloads
+ * mid-turn still shows the text generated so far. A finished `message/assistant`
+ * owns its draft (via `draftId`): once it exists the draft is dropped, so text
+ * never doubles.
+ *
+ * Steering sentences enter the transcript at the request that first carried
+ * them (`turn/request.seqs`), not where the reader typed them; a sentence no
+ * request carried stays at its record position with `read: false`.
  */
 import type { Item, ToolImage } from "../shell/index.js";
 import type { SessionRecord } from "./session.js";
@@ -47,6 +52,33 @@ function changeOf(value: unknown): { added: string[]; removed: string[] } | unde
   return { added: names(record.added), removed: names(record.removed) };
 }
 
+/** The seqs some request carried to the model, or undefined when the log has no `turn/request`. */
+function readSeqsOf(records: SessionRecord[]): Set<number> | undefined {
+  let seen = false;
+  const listed = new Set<number>();
+  for (const record of records) {
+    if (record.type !== "turn/request") continue;
+    seen = true;
+    const seqs = record.data.seqs;
+    if (!Array.isArray(seqs)) continue;
+    for (const seq of seqs) {
+      if (typeof seq === "number") listed.add(seq);
+    }
+  }
+  return seen ? listed : undefined;
+}
+
+type Draft = { text: Extract<Item, { kind: "assistant" }>; thinking?: Extract<Item, { kind: "thinking" }>; placed: boolean };
+
+/** A draft becomes a bubble only once it has text: reasoning alone is a thinking row. */
+function placeDraft(items: Item[], draft: Draft): void {
+  if (draft.placed || draft.text.text === "") return;
+  const after = draft.thinking === undefined ? -1 : items.indexOf(draft.thinking);
+  if (after === -1) items.push(draft.text);
+  else items.splice(after + 1, 0, draft.text);
+  draft.placed = true;
+}
+
 export function historyItems(records: SessionRecord[]): Item[] {
   const items: Item[] = [];
   const prompt = records.filter((record) => record.type === "session/prompt").at(-1);
@@ -62,7 +94,38 @@ export function historyItems(records: SessionRecord[]): Item[] {
       ...(prompt?.time === undefined ? {} : { time: prompt.time })
     });
   }
+
+  const readSeqs = readSeqsOf(records);
+  const steers = new Map<number, SessionRecord>();
+  const finished = new Set<string>();
+  for (const record of records) {
+    if (record.type === "message/user" && record.data.steer === true) steers.set(record.seq, record);
+    if (record.type === "message/assistant" && typeof record.data.draftId === "string") finished.add(record.data.draftId);
+  }
+  const drafts = new Map<string, Draft>();
+  const placedSteers = new Set<number>();
+  let resumed = false;
   let lastAssistant = "";
+
+  const userItem = (record: SessionRecord): Item => {
+    const data = record.data;
+    const text = typeof data.text === "string" ? data.text : "";
+    const images = imageListOf(data.images);
+    const imageField = images === undefined ? {} : { images };
+    if (data.steer === true) {
+      return {
+        kind: "user",
+        text,
+        steered: true,
+        seq: record.seq,
+        ...(readSeqs === undefined ? {} : { read: readSeqs.has(record.seq) }),
+        ...imageField,
+        time: record.time
+      };
+    }
+    return { kind: "user", text, ...imageField, time: record.time };
+  };
+
   for (const record of records) {
     const data = record.data;
     const time = record.time;
@@ -70,10 +133,25 @@ export function historyItems(records: SessionRecord[]): Item[] {
       case "turn/start":
         items.push({ kind: "turn", event: "start", time });
         lastAssistant = "";
+        resumed = false;
         break;
       case "turn/resume":
         items.push({ kind: "turn", event: "resume", time });
+        resumed = true;
         break;
+      case "turn/request": {
+        // A steering sentence is shown where a request first carried it.
+        const seqs = data.seqs;
+        if (readSeqs === undefined || !Array.isArray(seqs)) break;
+        for (const seq of seqs) {
+          if (typeof seq !== "number" || placedSteers.has(seq)) continue;
+          const steer = steers.get(seq);
+          if (steer === undefined || !readSeqs.has(seq)) continue;
+          items.push(userItem(steer));
+          placedSteers.add(seq);
+        }
+        break;
+      }
       case "turn/end":
         items.push({
           kind: "turn",
@@ -82,6 +160,7 @@ export function historyItems(records: SessionRecord[]): Item[] {
           ...(typeof data.reason === "string" ? { reason: data.reason } : {}),
           time
         });
+        drafts.clear();
         break;
       case "turn/interrupt":
         items.push({
@@ -107,11 +186,49 @@ export function historyItems(records: SessionRecord[]): Item[] {
         break;
       }
       case "message/user": {
+        if (data.steer === true) {
+          // Carried sentences are already emitted at their request boundary.
+          if (readSeqs !== undefined && readSeqs.has(record.seq)) break;
+          const steer = userItem(record);
+          items.push(steer);
+          break;
+        }
+        items.push(userItem(record));
+        lastAssistant = "";
+        break;
+      }
+      case "assistant/partial": {
+        const key = typeof data.draftId === "string" ? data.draftId : "";
+        if (key === "" || finished.has(key)) break;
         const text = typeof data.text === "string" ? data.text : "";
-        const images = imageListOf(data.images);
-        const imageField = images === undefined ? {} : { images };
-        if (data.steer === true) items.push({ kind: "user", text, steered: true, seq: record.seq, time, ...imageField });
-        else items.push({ kind: "user", text, time, ...imageField });
+        const thinking = typeof data.thinking === "string" ? data.thinking : "";
+        const held = drafts.get(key);
+        if (held === undefined) {
+          const next: Draft = {
+            text: { kind: "assistant", text, time, draft: true, ...(resumed ? { resumed: true } : {}) },
+            placed: false
+          };
+          if (thinking !== "") {
+            next.thinking = { kind: "thinking", text: thinking, time };
+            items.push(next.thinking);
+          }
+          placeDraft(items, next);
+          drafts.set(key, next);
+          break;
+        }
+        held.text.text = `${held.text.text}${text}`;
+        held.text.time = time;
+        if (thinking !== "") {
+          if (held.thinking === undefined) {
+            held.thinking = { kind: "thinking", text: thinking, time };
+            if (held.placed) items.splice(items.indexOf(held.text), 0, held.thinking);
+            else items.push(held.thinking);
+          } else {
+            held.thinking.text = `${held.thinking.text}${thinking}`;
+            held.thinking.time = time;
+          }
+        }
+        placeDraft(items, held);
         break;
       }
       case "message/assistant": {

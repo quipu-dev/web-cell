@@ -8,6 +8,7 @@
     "build": "node scripts/build.mjs",
     "deploy": "node scripts/build.mjs && wrangler pages deploy",
     "test": "vitest run",
+    "check": "tsc --noEmit -p tsconfig.json",
     "probe": "node tools/probe.mjs"
   },
   "dependencies": {

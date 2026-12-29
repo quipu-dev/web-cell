@@ -156,6 +156,8 @@ export type CellShellProps = {
   onStatusAction: () => void;
   /** Whether a newer shell swaps itself in without asking. */
   autoUpdate: boolean;
+  /** Hide the jobs tab: a host without background tasks keeps only chat/sessions/settings. */
+  jobsHidden?: boolean;
   onAutoUpdate: (value: boolean) => void;
   onSaveModel: (profile: ModelProfile) => Promise<ModelProfile>;
   onFollowDefault: () => Promise<ModelProfile>;
@@ -173,6 +175,9 @@ export function CellShell(props: CellShellProps) {
 
   useEffect(() => write(sessionStorage, STORAGE.open, String(open)), [open]);
   useEffect(() => write(sessionStorage, STORAGE.tab, tab), [tab]);
+  useEffect(() => {
+    if (props.jobsHidden === true && tab === "jobs") setTab("chat");
+  }, [props.jobsHidden, tab]);
 
   // The prompt snapshot and the manifest can move while the page is open; the
   // settings tab is where a reader looks, so refresh when it opens.
@@ -250,6 +255,7 @@ export function CellShell(props: CellShellProps) {
         onTab={setTab}
         onClose={() => setOpen(false)}
         status={props.status}
+        showJobs={props.jobsHidden !== true}
         onStatusAction={props.onStatusAction}
         style={panelStyle}
         chat={

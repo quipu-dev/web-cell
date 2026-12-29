@@ -23,7 +23,8 @@
 pnpm install
 pnpm build          # 产出 dist/site
 pnpm probe          # 端到端探针（需要本机有 google-chrome）
-pnpm test           # shell 纯函数测试（Node 侧 vitest）
+pnpm test           # 模板源码测试（host + shell 纯函数，Node 侧 vitest）
+pnpm check          # tsc --noEmit（template/src，跳过 *.test.ts）
 pnpm deploy         # 构建并用 wrangler 直传 Cloudflare Pages
 ```
 

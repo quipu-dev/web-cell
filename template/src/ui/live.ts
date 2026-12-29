@@ -28,7 +28,20 @@ export function applyChatEvent(items: Item[], event: ChatEvent, now = Date.now()
     return [...items, { kind: "thinking", text: event.text, time: now }];
   }
   if (event.type === "steer") {
-    if (items.some((item) => item.kind === "user" && item.seq === event.seq)) return items;
+    const existing = items.findIndex((item) => item.kind === "user" && item.seq === event.seq);
+    if (existing >= 0) {
+      // A waiting bubble (read: false) already from history becomes a carried
+      // sentence when a request finally lists it.
+      const current = items[existing] as Extract<Item, { kind: "user" }>;
+      if (current.read === true) return items;
+      const next = [...items];
+      next[existing] = {
+        ...current,
+        read: true,
+        ...(event.images === undefined || event.images.length === 0 ? {} : { images: event.images })
+      };
+      return next;
+    }
     return [
       ...items,
       {

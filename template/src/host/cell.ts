@@ -509,6 +509,30 @@ export class Cell {
     // maxFailures setting (BasicPolicy's max_failures_reached).
     let failures = 0;
 
+    // Streaming drafts: a page that reloads mid-turn still shows what has
+    // streamed so far. A finished message owns its draft by draftId.
+    const runId = `run-${Date.now()}`;
+    let draftId = 0;
+    let draftText = "";
+    let draftThinking = "";
+    let lastFlush = 0;
+    let flushQueue: Promise<void> = Promise.resolve();
+    const flushDraft = (force = false): void => {
+      if (!force && Date.now() - lastFlush < 400) return;
+      if (draftText === "" && draftThinking === "") return;
+      lastFlush = Date.now();
+      const text = draftText;
+      const thinking = draftThinking;
+      draftText = "";
+      draftThinking = "";
+      const id = `${runId}:${draftId}`;
+      flushQueue = flushQueue
+        .then(async () => {
+          await this.sessions.append(this.sessionId, "assistant/partial", { runId, draftId: id, text, thinking });
+        })
+        .catch(() => undefined);
+    };
+
     try {
       for (;;) {
         if (this.disposed) break;
@@ -545,15 +569,24 @@ export class Cell {
           messages,
           tools: this.tools.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })),
           signal,
-          onDelta: (delta) => this.emit({ type: "delta", delta })
+          onDelta: (delta) => {
+            if (delta.type === "text") draftText += delta.text;
+            else draftThinking += delta.text;
+            flushDraft();
+            this.emit({ type: "delta", delta });
+          }
         });
 
+        flushDraft(true);
+        await flushQueue;
         await this.sessions.append(this.sessionId, "message/assistant", {
           text: result.text,
           ...(result.reasoning === "" ? {} : { reasoning: result.reasoning }),
           ...(result.toolCalls.length > 0 ? { toolCalls: result.toolCalls } : {}),
-          model: profile.model
+          model: profile.model,
+          draftId: `${runId}:${draftId}`
         });
+        draftId += 1;
         if (result.usage) {
           const usage = {
             input: result.usage.inputTokens ?? 0,
@@ -626,6 +659,8 @@ export class Cell {
       }
     } catch (error) {
       const aborted = error instanceof Error && error.name === "AbortError";
+      flushDraft(true);
+      await flushQueue;
       // Unloaded mid-turn (navigating away / swapping bundles): leave the turn
       // open so the next instance recovers it as a crash.
       if (this.disposed) return;

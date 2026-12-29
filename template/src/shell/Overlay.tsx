@@ -18,6 +18,7 @@ export function Overlay({
   onClose,
   style,
   status,
+  showJobs = true,
   onStatusAction,
   chat,
   sessions,
@@ -38,6 +39,8 @@ export function Overlay({
   jobs: ReactNode;
   /** Drives the tab badge; changes do not remount the pane. */
   jobsRunning: number;
+  /** Hide the jobs tab when the host has no background tasks. */
+  showJobs?: boolean;
   settings: ReactNode;
   /** The panel footer: always visible, independent of the active tab. */
   usage: ReactNode;
@@ -59,6 +62,8 @@ export function Overlay({
     openedAt.current = now;
     freshUntil.current = now + 1500;
   }, [open]);
+
+  const tabs = showJobs ? TABS : TABS.filter((entry) => entry.id !== "jobs");
 
   const swallowFresh = (event: MouseEvent<HTMLElement>): void => {
     if (performance.now() >= freshUntil.current) return;
@@ -87,7 +92,7 @@ export function Overlay({
     >
       <div className="cell-panel-head">
         <div className="cell-tabs" role="tablist" aria-label="浮层页面">
-          {TABS.map((entry) => (
+          {tabs.map((entry) => (
             <button
               key={entry.id}
               type="button"

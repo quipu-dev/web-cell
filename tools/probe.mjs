@@ -518,6 +518,8 @@ async function main() {
     await waitFor(cdp, "cell mounted", "!!window.__webCell && !!document.querySelector('.stage')");
     const cellId = await cdp.evaluate("location.hash.split('/').pop()");
     console.log(`  cell id: ${cellId}`);
+    const hiddenJobs = await cdp.evaluate(`![...document.querySelectorAll(".cell-tab")].some((b) => b.id === "cell-tab-jobs")`);
+    assert(hiddenJobs, "the jobs tab is hidden in the browser cell shell");
     const resolved = JSON.parse(
       await cdp.evaluate(`window.__webCell.cell.getConfig().then((c) => JSON.stringify({ model: c.profile.model, source: c.modelSource, key: c.key.status, error: c.error ?? "" }))`)
     );
@@ -947,6 +949,13 @@ async function main() {
       `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "tool/call" && String(r.data.arguments?.code ?? "").includes("single-stop")))()`
     );
     await waitFor(cdp, "row stop button visible", `!!document.querySelector(".row-stop")`);
+    await cdp.evaluate(`window.__webCell.cell.steer("中途插话")`);
+    const pendingSteer = await cdp.evaluate(`(async () => {
+      const items = await window.__webCell.cell.history();
+      const steer = items.find((item) => item.kind === "user" && item.text === "中途插话");
+      return steer ? steer.read : "missing";
+    })()`);
+    assert(pendingSteer === false, "a delivered but unread steering sentence is marked read:false");
     const cancelClicked = await cdp.evaluate(`(() => {
       const button = document.querySelector(".row-stop");
       if (!button) return false;
@@ -971,6 +980,12 @@ async function main() {
     );
     await waitFor(cdp, "stop turn settled", "window.__webCell && window.__webCell.cell.running === false");
     await waitFor(cdp, "stop button gone after result", `document.querySelectorAll(".row-stop").length === 0`);
+    const carriedSteer = await cdp.evaluate(`(async () => {
+      const items = await window.__webCell.cell.history();
+      const steer = items.find((item) => item.kind === "user" && item.text === "中途插话");
+      return steer ? steer.read : "missing";
+    })()`);
+    assert(carriedSteer === true, "a steering sentence carried by the next request becomes read:true");
     assert(true, "the turn continues after a single call is stopped and finishes done");
 
     console.log("13. maxFailures stops a turn after a failed tool call");

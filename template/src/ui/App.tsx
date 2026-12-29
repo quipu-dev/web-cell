@@ -127,6 +127,8 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
   const steer = async (text: string, images?: ToolImage[]): Promise<void> => {
     const result = await cell.steer(text, imageRefs(images));
     if (!result.ok) setError(result.error);
+    // Show the delivered sentence as waiting for the next request.
+    else void reloadHistory();
   };
 
   const attach = async (file: File, name?: string): Promise<ToolImage> => {
@@ -236,6 +238,7 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
         </div>
       )}
       <CellShell
+        jobsHidden
         config={config}
         theme={theme}
         onTheme={changeTheme}
