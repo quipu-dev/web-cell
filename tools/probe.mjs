@@ -297,6 +297,15 @@ function startModel() {
       );
       return;
     }
+    if (text.includes("单次停止")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "js", args: { code: "await new Promise((r) => setTimeout(r, 60000)); return 'single-stop';" } }
+        ])
+      );
+      return;
+    }
     if (text.includes("试试坏包")) {
       sse(
         res,
@@ -914,7 +923,41 @@ async function main() {
     assert(verifyState.failed.includes("TS2322"), "verify catches the type error that esbuild would accept");
     assert(verifyState.passed.includes("类型检查通过"), "verify passes on the clean source");
 
-    console.log("12. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
+    console.log("12. per-call js stop: cancel one tool call without stopping the turn");
+    await cdp.evaluate(`window.__webCell.cell.send("单次停止")`);
+    await waitFor(
+      cdp,
+      "long js call running",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "tool/call" && String(r.data.arguments?.code ?? "").includes("single-stop")))()`
+    );
+    await waitFor(cdp, "row stop button visible", `!!document.querySelector(".row-stop")`);
+    const cancelClicked = await cdp.evaluate(`(() => {
+      const button = document.querySelector(".row-stop");
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`);
+    assert(cancelClicked, "the running js row shows a stop button");
+    await waitFor(
+      cdp,
+      "cancelled tool result recorded",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "tool/result" && r.data.name === "js" && r.data.ok === false && String(r.data.preview).includes("用户停止了这次调用")))()`
+    );
+    await waitFor(
+      cdp,
+      "turn continued to done",
+      `(async () => {
+        const records = await window.__webCell.cell.records();
+        const cancelled = records.find((r) => r.type === "tool/result" && r.data.name === "js" && String(r.data.preview).includes("用户停止了这次调用"));
+        const index = cancelled ? records.indexOf(cancelled) : -1;
+        return index >= 0 && records.slice(index + 1).some((r) => r.type === "turn/end" && r.data.status === "done");
+      })()`
+    );
+    await waitFor(cdp, "stop turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    await waitFor(cdp, "stop button gone after result", `document.querySelectorAll(".row-stop").length === 0`);
+    assert(true, "the turn continues after a single call is stopped and finishes done");
+
+    console.log("13. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
     await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
     await waitFor(cdp, "cell view active again", `document.getElementById("cell").hidden === false && !!document.querySelector(".cell-ball")`);
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toolViewOf } from "./tool-view.js";
+import { cancellableToolCall, toolViewOf } from "./tool-view.js";
 
 const shellPreview = JSON.stringify({
   exitCode: 2,
@@ -110,5 +110,16 @@ describe("tool row body", () => {
     const view = toolViewOf({ name: "shell", arguments: { command: "sleep 1" } });
     expect(view.output).toEqual([]);
     expect(view.raw).toBe('输入\n{\n  "command": "sleep 1"\n}');
+  });
+});
+
+describe("per-call tool stop", () => {
+  it("offers a stop button only for a running js call with an id", () => {
+    expect(cancellableToolCall({ name: "js", toolCallId: "call_1" })).toBe(true);
+    expect(cancellableToolCall({ name: "js", toolCallId: "call_1", ok: true })).toBe(false);
+    expect(cancellableToolCall({ name: "js", toolCallId: "call_1", ok: false })).toBe(false);
+    expect(cancellableToolCall({ name: "js" })).toBe(false);
+    expect(cancellableToolCall({ name: "js", toolCallId: "" })).toBe(false);
+    expect(cancellableToolCall({ name: "write", toolCallId: "call_2" })).toBe(false);
   });
 });

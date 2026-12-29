@@ -1129,6 +1129,19 @@
   color: var(--muted);
 }
 .row-meta { flex: none; color: var(--muted); }
+
+.row-actions { display: flex; gap: 6px; padding: 0 0 4px 20px; }
+.row-stop {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 7px;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.row-stop:hover { color: var(--fg); }
 .row-chevron { flex: none; color: var(--muted); transition: transform 120ms ease; }
 .row-chevron[data-open] { transform: rotate(180deg); }
 

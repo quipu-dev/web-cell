@@ -143,6 +143,9 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
   };
 
   const stop = (): void => cell.stop();
+  const cancelTool = (toolCallId: string): void => {
+    cell.cancelTool(toolCallId);
+  };
   const resume = (): void => void cell.continueTurn();
 
   const selectSession = async (id: string): Promise<void> => {
@@ -255,6 +258,7 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
           onSteer: steer,
           onAttach: attach,
           onStop: stop,
+          onCancelTool: cancelTool,
           onResume: resume,
           outbox,
           onRetry: () => undefined

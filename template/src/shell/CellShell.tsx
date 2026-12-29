@@ -122,6 +122,8 @@ export type CellShellProps = {
     /** Admit one picture into the cell; the page owns the transport. */
     onAttach: (file: File, name?: string) => Promise<ToolImage>;
     onStop: () => void;
+    /** Stop one running tool call without stopping the turn. */
+    onCancelTool?: (toolCallId: string) => void;
     /** Continue the stopped turn instead of starting a new one. */
     onResume: () => void;
     /** Sentences typed mid-turn that the host has not confirmed yet. */
@@ -266,6 +268,7 @@ export function CellShell(props: CellShellProps) {
             onSteer={props.chat.onSteer}
             onAttach={props.chat.onAttach}
             onStop={props.chat.onStop}
+            {...(props.chat.onCancelTool === undefined ? {} : { onCancelTool: props.chat.onCancelTool })}
             onResume={props.chat.onResume}
             {...(props.chat.outbox === undefined ? {} : { outbox: props.chat.outbox })}
             {...(props.chat.onRetry === undefined ? {} : { onRetry: props.chat.onRetry })}

@@ -33,6 +33,18 @@ export type ToolViewInput = {
   ok?: boolean;
 };
 
+/**
+ * A running `js` call owns a Worker the host can stop on its own: the row
+ * offers a stop button only while the call is in flight and has an id.
+ */
+export function cancellableToolCall(row: { name: string; ok?: boolean; toolCallId?: string }): row is {
+  name: string;
+  ok?: undefined;
+  toolCallId: string;
+} {
+  return row.name === "js" && row.ok === undefined && typeof row.toolCallId === "string" && row.toolCallId !== "";
+}
+
 function recordOf(value: unknown): Record<string, unknown> | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   return value as Record<string, unknown>;

@@ -10,7 +10,7 @@ import {
   type ToolRow,
   type Turn
 } from "../transcript.js";
-import { toolViewOf, type ToolSection } from "../tool-view.js";
+import { cancellableToolCall, toolViewOf, type ToolSection } from "../tool-view.js";
 import { useCollapseAnchor } from "../hooks/useCollapseAnchor.js";
 import { useStoredOpen } from "../hooks/useStoredOpen.js";
 import { CopyButton } from "./CopyButton.js";
@@ -66,6 +66,7 @@ export function TurnView({
   working = false,
   resumable,
   onResume,
+  onCancelTool,
   onOpenJob
 }: {
   turn: Turn;
@@ -76,6 +77,8 @@ export function TurnView({
   /** The last turn was stopped and can still be continued. */
   resumable?: boolean;
   onResume?: () => void;
+  /** Stop one running tool call without stopping the turn. */
+  onCancelTool?: (toolCallId: string) => void;
   /** Open a background job in the jobs tab. */
   onOpenJob?: (id: string) => void;
 }) {
@@ -157,6 +160,7 @@ export function TurnView({
             first={first}
             clock={working && !clockBelow && index === lastRows}
             onOpenJob={onOpenJob}
+            {...(onCancelTool === undefined ? {} : { onCancelTool })}
           />
         );
       })}
@@ -199,7 +203,8 @@ function ProcessBlock({
   rows,
   first,
   clock = false,
-  onOpenJob
+  onOpenJob,
+  onCancelTool
 }: {
   turn: Turn;
   viewKey: string;
@@ -207,6 +212,7 @@ function ProcessBlock({
   first: boolean;
   clock?: boolean;
   onOpenJob?: (id: string) => void;
+  onCancelTool?: (toolCallId: string) => void;
 }) {
   /** Undefined means "follow the turn"; a click pins this block from then on. */
   const [choice, setChoice] = useStoredOpen(viewKey);
@@ -255,7 +261,13 @@ function ProcessBlock({
       {open && rows.length > 0 ? (
         <div className="turn-rows">
           {rows.map((row, index) => (
-            <ProcessRowView key={index} viewKey={`${viewKey}:r${index}`} row={row} onOpenJob={onOpenJob} />
+            <ProcessRowView
+              key={index}
+              viewKey={`${viewKey}:r${index}`}
+              row={row}
+              onOpenJob={onOpenJob}
+              {...(onCancelTool === undefined ? {} : { onCancelTool })}
+            />
           ))}
         </div>
       ) : null}
@@ -324,11 +336,13 @@ function RunningClock({ startedAt }: { startedAt?: number }) {
 function ProcessRowView({
   row,
   viewKey,
-  onOpenJob
+  onOpenJob,
+  onCancelTool
 }: {
   row: ProcessRow;
   viewKey: string;
   onOpenJob?: (id: string) => void;
+  onCancelTool?: (toolCallId: string) => void;
 }) {
   const [storedOpen, setStoredOpen] = useStoredOpen(viewKey);
   const open = storedOpen === true;
@@ -348,6 +362,7 @@ function ProcessRowView({
 
   const status = row.ok === undefined ? "running" : row.ok ? "ok" : "failed";
   const receipt = backgroundReceiptOf(row.preview);
+  const cancelId = onCancelTool !== undefined && cancellableToolCall(row) ? row.toolCallId : undefined;
   return (
     <>
     <Row
@@ -363,6 +378,13 @@ function ProcessRowView({
     >
       <ToolBody row={row} />
     </Row>
+    {cancelId === undefined ? null : (
+      <div className="row-actions">
+        <button type="button" className="row-stop" onClick={() => onCancelTool?.(cancelId)}>
+          停止这次调用
+        </button>
+      </div>
+    )}
     {receipt === undefined ? null : (
       <div className="row-background">
         <span>已转到后台</span>

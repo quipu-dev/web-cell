@@ -80,9 +80,15 @@ export async function listDirText(vfs: Vfs, path: string): Promise<string> {
     .join("\n");
 }
 
-type JsHost = { vfs: Vfs; activeWorkers: Set<() => void> };
+type JsHost = { vfs: Vfs; activeWorkers: Map<string, () => void> };
 
-function runJs(host: JsHost, code: string, timeoutSeconds: number | undefined, signal: AbortSignal): Promise<ToolResult> {
+function runJs(
+  host: JsHost,
+  code: string,
+  timeoutSeconds: number | undefined,
+  signal: AbortSignal,
+  toolCallId: string
+): Promise<ToolResult> {
   return new Promise<ToolResult>((resolve) => {
     void (async () => {
       let workerSource: string;
@@ -105,8 +111,8 @@ function runJs(host: JsHost, code: string, timeoutSeconds: number | undefined, s
 
       const cleanup = (): void => {
         if (timer !== undefined) clearTimeout(timer);
-        host.activeWorkers.delete(cancel);
-        signal.removeEventListener("abort", cancel);
+        if (toolCallId !== "") host.activeWorkers.delete(toolCallId);
+        signal.removeEventListener("abort", cancelFromAbort);
         try {
           worker.terminate();
         } catch {
@@ -121,16 +127,19 @@ function runJs(host: JsHost, code: string, timeoutSeconds: number | undefined, s
         cleanup();
         resolve(result);
       };
-      const cancel = (): void => {
-        finish({ text: "js 已中断", isError: true });
+      const cancelFromAbort = (): void => {
+        finish({ text: "js 已中断：回合已停止", isError: true });
+      };
+      const cancelFromTool = (): void => {
+        finish({ text: "js 已中断：用户停止了这次调用", isError: true });
       };
 
-      host.activeWorkers.add(cancel);
+      if (toolCallId !== "") host.activeWorkers.set(toolCallId, cancelFromTool);
       if (signal.aborted) {
-        cancel();
+        cancelFromAbort();
         return;
       }
-      signal.addEventListener("abort", cancel, { once: true });
+      signal.addEventListener("abort", cancelFromAbort, { once: true });
       if (typeof timeoutSeconds === "number" && timeoutSeconds > 0) {
         timer = setTimeout(() => {
           finish({ text: `js 执行超时（${timeoutSeconds}s）`, isError: true });
@@ -187,10 +196,10 @@ export type ToolDeps = {
 export function createTools(deps: ToolDeps): {
   tools: ToolDef[];
   byName: Map<string, ToolDef>;
-  activeWorkers: Set<() => void>;
+  activeWorkers: Map<string, () => void>;
   dispose: () => void;
 } {
-  const activeWorkers = new Set<() => void>();
+  const activeWorkers = new Map<string, () => void>();
   const verifier = new Verifier();
   const tools: ToolDef[] = [];
 
@@ -298,7 +307,7 @@ export function createTools(deps: ToolDeps): {
     async (args, context) => {
       const code = String(args.code ?? "");
       const timeout = typeof args.timeout === "number" ? args.timeout : DEFAULT_JS_TIMEOUT_SECONDS;
-      return runJs({ vfs: deps.vfs, activeWorkers }, code, timeout, context.signal);
+      return runJs({ vfs: deps.vfs, activeWorkers }, code, timeout, context.signal, context.toolCallId);
     }
   );
 

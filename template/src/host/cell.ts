@@ -81,7 +81,12 @@ export class Cell {
   readonly vfs: Vfs;
   readonly sessions: SessionStore;
   readonly attachments: AttachmentStore;
-  readonly tools: { tools: ToolDef[]; byName: Map<string, ToolDef>; activeWorkers: Set<() => void>; dispose(): void };
+  readonly tools: {
+    tools: ToolDef[];
+    byName: Map<string, ToolDef>;
+    activeWorkers: Map<string, () => void>;
+    dispose(): void;
+  };
   name: string;
   systemPrompt = buildSystemPrompt();
   sessionId = "";
@@ -410,7 +415,15 @@ export class Cell {
   stop(): void {
     if (!this.running || this.#abort === undefined) return;
     this.#abort.abort();
-    for (const cancel of [...this.tools.activeWorkers]) cancel();
+    for (const cancel of [...this.tools.activeWorkers.values()]) cancel();
+  }
+
+  /** Stop one running tool call (the js Worker) without stopping the turn. */
+  cancelTool(toolCallId: string): boolean {
+    const cancel = this.tools.activeWorkers.get(toolCallId);
+    if (cancel === undefined) return false;
+    cancel();
+    return true;
   }
 
   async steer(text: string, images?: { id: string }[]): Promise<{ ok: boolean; error?: string }> {
@@ -678,7 +691,7 @@ export class Cell {
   dispose(): void {
     this.disposed = true;
     this.stop();
-    for (const cancel of [...this.tools.activeWorkers]) cancel();
+    for (const cancel of [...this.tools.activeWorkers.values()]) cancel();
     this.tools.dispose();
     this.#listeners.clear();
   }

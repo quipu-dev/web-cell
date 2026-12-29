@@ -43,6 +43,8 @@ export function Chat(props: {
   /** Admit one picture into the cell; the page owns the transport. */
   onAttach: (file: File, name?: string) => Promise<ToolImage>;
   onStop: () => void;
+  /** Stop one running tool call (e.g. a long js Worker) without stopping the turn. */
+  onCancelTool?: (toolCallId: string) => void;
   /** Continue the stopped turn the reader is looking at. */
   onResume: () => void;
   /**
@@ -280,6 +282,7 @@ export function Chat(props: {
               resumable={!busy && index === turns.length - 1 && turn.status === "stopped"}
               onResume={props.onResume}
               onOpenJob={props.onOpenJob}
+              {...(props.onCancelTool === undefined ? {} : { onCancelTool: props.onCancelTool })}
             />
           ))}
           {(props.outbox ?? []).map((entry, index) => {
