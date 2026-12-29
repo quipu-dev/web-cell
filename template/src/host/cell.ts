@@ -9,10 +9,10 @@ import { Vfs } from "./vfs.js";
 import { SessionStore, sessionTitle, type SessionRecord } from "./session.js";
 import { buildSystemPrompt, buildBlocks, renderBlock, blockDigest } from "./prompt.js";
 import { streamChat, errorMessageOf, randomId, type ChatContentPart, type ChatMessage } from "./model.js";
-import { createTools, type ToolDef } from "./tools.js";
+import { createTools, type ToolDef, type ToolResult } from "./tools.js";
 import { applyChanges, appendRunLog } from "./apply.js";
 import { historyItems } from "./history.js";
-import { AttachmentStore, imageRefList, type ImageRef } from "./attachments.js";
+import { AttachmentStore, imageRefList, imageRefOf, type ImageRef } from "./attachments.js";
 import {
   MACHINE_FILES,
   parseModelProfile,
@@ -93,6 +93,7 @@ export class Cell {
     this.attachments = new AttachmentStore(this.vfs);
     this.tools = createTools({
       vfs: this.vfs,
+      attachments: this.attachments,
       apply: (context) => this.applyNow({ fromTool: context !== undefined })
     });
   }
@@ -351,6 +352,21 @@ export class Cell {
     return parts;
   }
 
+  /** A tool result that names a picture: text, or parts when the route takes it. */
+  async #toolContent(
+    text: string,
+    image: ImageRef | undefined,
+    profile: { inputModalities?: readonly string[] }
+  ): Promise<string | ChatContentPart[]> {
+    if (image === undefined) return text;
+    const url = acceptsImages(profile) ? await this.attachments.dataUrl(image.id) : "";
+    if (url === "") return text === "" ? omittedImageText(image) : `${text}\n${omittedImageText(image)}`;
+    const parts: ChatContentPart[] = [];
+    if (text !== "") parts.push({ type: "text", text });
+    parts.push({ type: "image_url", image_url: { url } });
+    return parts;
+  }
+
   async buildMessages(profile: { inputModalities?: readonly string[] } = {}): Promise<ChatMessage[]> {
     const records = await this.records();
     const messages: ChatMessage[] = [];
@@ -378,10 +394,11 @@ export class Cell {
           ...(toolCalls.length === 0 ? {} : { toolCalls })
         });
       } else if (record.type === "message/tool") {
+        const image = data.isError === true ? undefined : imageRefOf(data.image);
         messages.push({
           role: "tool",
           toolCallId: String(data.toolCallId ?? ""),
-          content: String(data.text ?? "")
+          content: await this.#toolContent(String(data.text ?? ""), image, profile)
         });
       }
     }
@@ -605,7 +622,7 @@ export class Cell {
           this.emit({ type: "tool", phase: "call", name: call.name, arguments: call.arguments, toolCallId });
           await this.sessions.append(this.sessionId, "tool/call", { name: call.name, arguments: call.arguments, toolCallId });
           const tool = this.tools.byName.get(call.name);
-          let output: { text: string; isError?: boolean; handoff?: boolean };
+          let output: ToolResult;
           if (!tool) {
             output = { text: `未知工具：${call.name}`, isError: true };
           } else {
@@ -615,19 +632,50 @@ export class Cell {
               output = { text: errorMessageOf(error), isError: true };
             }
           }
+          const resultImage = output.isError === true ? undefined : output.image;
+          const imageFields =
+            resultImage === undefined
+              ? {}
+              : {
+                  image: resultImage,
+                  ...(output.sourcePath === undefined ? {} : { sourcePath: output.sourcePath })
+                };
           await this.sessions.append(this.sessionId, "tool/result", {
             name: call.name,
             ok: output.isError !== true,
             preview: output.text,
-            toolCallId
+            toolCallId,
+            ...imageFields
           });
           await this.sessions.append(this.sessionId, "message/tool", {
             toolCallId,
             name: call.name,
             text: output.text,
+            ...(resultImage === undefined ? {} : { image: resultImage }),
             ...(output.isError === true ? { isError: true } : {})
           });
-          this.emit({ type: "tool", phase: "result", name: call.name, ok: output.isError !== true, preview: output.text, toolCallId });
+          const liveUrl =
+            resultImage === undefined ? "" : await this.attachments.dataUrl(resultImage.id);
+          const liveImage =
+            resultImage === undefined
+              ? undefined
+              : {
+                  id: resultImage.id,
+                  mediaType: resultImage.mediaType,
+                  width: resultImage.width,
+                  height: resultImage.height,
+                  ...(liveUrl === "" ? {} : { url: liveUrl })
+                };
+          this.emit({
+            type: "tool",
+            phase: "result",
+            name: call.name,
+            ok: output.isError !== true,
+            preview: output.text,
+            toolCallId,
+            ...(liveImage === undefined ? {} : { image: liveImage }),
+            ...(liveImage !== undefined && output.sourcePath !== undefined ? { sourcePath: output.sourcePath } : {})
+          });
           if (output.handoff === true) this.#handoffPending = true;
           if (output.isError === true) failures += 1;
           const failureLimit = view.config.maxFailures;

@@ -19,7 +19,7 @@ export type ModelProfile = {
 
 export type ToolCall = { id: string; name: string; arguments: Record<string, unknown> };
 
-/** One piece of a user message: text, or a picture as a data URL. */
+/** One content piece: text, or a picture as a data URL. */
 export type ChatContentPart =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } };
@@ -27,7 +27,7 @@ export type ChatContentPart =
 export type ChatMessage =
   | { role: "user"; content: string | ChatContentPart[] }
   | { role: "assistant"; content: string; reasoning?: string; toolCalls?: ToolCall[] }
-  | { role: "tool"; content: string; toolCallId: string };
+  | { role: "tool"; content: string | ChatContentPart[]; toolCallId: string };
 
 export type Usage = {
   inputTokens?: number;

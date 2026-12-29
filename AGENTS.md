@@ -9,7 +9,7 @@
 - cell 路由下，启动层只渲染加载中、加载失败两个启动面和空容器；返回主页按钮、浮层、正文由 cell 源码渲染。宿主 CSS 只作用于主页与启动面，cell 在 `template/src/ui/base.css` 自带元素基线；离开 cell 时启动层清空 cell 的 `<style>`。
 - 改 `template/src/shell/` 时保持与参考实现一致的边界：shell 只能导入 react / react-dom / react-markdown / remark-gfm 与 shell 内部；`shell.css` 只消费 `src/ui/tokens.css` 的变量。`apply` 的边界检查与 `pnpm test` 都锁这条。
 - 细胞构建两个产物：宿主 `template/src/host/main.ts` 与页面 `template/src/ui/main.tsx`；`site/` 的运行时分别持有当前宿主与当前页面。页面与宿主不能运行时互导，只共享 `template/src/contract.ts` 的类型。`apply` 立即换宿主（调用它的回合在工具边界交接），页面产物变化只由读者点「更新」就地换新；决策见 `docs/adr/0011-host-page-generations.md`。
-- 细胞工具面是 `js` / `apply` / `deps` / `verify`；文件操作全部在 `js` 里用 OPFS 原生 API 完成，不注入 helper，也没有单独的文件工具。删除不可恢复；移动/重命名由脚本自己处理。决策见 `docs/adr/0012-js-only-file-tools.md`。
+- 细胞工具面是 `js` / `read_image` / `apply` / `deps` / `verify`；文件操作全部在 `js` 里用 OPFS 原生 API 完成，不注入 helper；`read_image` 只按路径把图片读进上下文（复用附件库），不是通用文件工具。删除不可恢复；移动/重命名由脚本自己处理。决策见 `docs/adr/0012-js-only-file-tools.md` 与 `docs/adr/0013-read-image-tool.md`。
 - 模板由构建产出版本与逐文件 SHA-256；主页自动检查版本，用户确认后才下载更新。首份模板自动预取到 OPFS `system/template/`，之后新建 cell 从缓存复制，且创建后留在主页，不自动打开。
 - 机器配置在 OPFS `config/`（`AGENTS.md` / `models.json` / `settings.json` / `credentials.env`），由主页编辑；密钥只存在于 `config/credentials.env`，不进任何 tracked 文件或细胞目录。细胞级配置是 `cells/<id>/config.json`（可选 `model` pin 与 `maxFailures`），不随导出包走。
 - 跟踪文件里不写本机绝对路径、主机名、密钥。

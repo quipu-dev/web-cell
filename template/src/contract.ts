@@ -20,7 +20,18 @@ export type CellEvent =
   | { type: "turn"; running: boolean }
   | { type: "delta"; delta: { type: "text" | "thinking"; text: string } }
   | { type: "tool"; phase: "call"; name: string; arguments: unknown; toolCallId?: string }
-  | { type: "tool"; phase: "result"; name: string; ok: boolean; preview: string; toolCallId?: string }
+  | {
+      type: "tool";
+      phase: "result";
+      name: string;
+      ok: boolean;
+      preview: string;
+      toolCallId?: string;
+      /** A picture the tool result names, with its data URL filled in. */
+      image?: ToolImage;
+      /** Where the picture came from, shown as a caption only. */
+      sourcePath?: string;
+    }
   | {
       type: "context";
       block: string;

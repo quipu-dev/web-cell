@@ -1,10 +1,13 @@
 /**
- * The tool surface: every file operation happens inside the `js` tool. Its
- * Worker injects nothing — the snippet reaches OPFS through
- * `navigator.storage.getDirectory()` and returns its result as text. `apply`
- * builds the cell's TypeScript and swaps the running generation.
+ * The tool surface: file operations happen inside the `js` tool, whose Worker
+ * injects nothing — the snippet reaches OPFS through
+ * `navigator.storage.getDirectory()` and returns its result as text.
+ * `read_image` is the one exception: a picture cannot travel back as text, so
+ * the host admits its bytes to the attachment store. `apply` builds the cell's
+ * TypeScript and swaps the running generation.
  */
 import { Vfs } from "./vfs.js";
+import { MAX_SOURCE_BYTES, type AttachmentStore, type ImageRef } from "./attachments.js";
 import {
   DEFAULT_REGISTRY,
   describeDependencies,
@@ -14,7 +17,15 @@ import {
 } from "./deps.js";
 import { Verifier } from "./verify.js";
 
-export type ToolResult = { text: string; isError?: boolean; handoff?: boolean };
+export type ToolResult = {
+  text: string;
+  isError?: boolean;
+  handoff?: boolean;
+  /** A picture the result names; its bytes live in the attachment store. */
+  image?: ImageRef;
+  /** Where the picture was read from, shown as a caption only. */
+  sourcePath?: string;
+};
 
 export type ToolContext = { signal: AbortSignal; turnId: string; toolCallId: string };
 
@@ -119,6 +130,7 @@ function runJs(
 
 export type ToolDeps = {
   vfs: Vfs;
+  attachments: AttachmentStore;
   apply: (context?: ToolContext) => Promise<ToolResult>;
 };
 
@@ -142,6 +154,47 @@ export function createTools(deps: ToolDeps): {
   ): void => {
     tools.push({ name, description, parameters, snippet, guidelines, run });
   };
+
+  define(
+    "read_image",
+    "读取一张图片文件并送进模型上下文。路径与 js 一致：从本细胞根算起，以 cells/ 或 config/ 开头则从 OPFS 根算起。按字节判断 PNG / JPEG / GIF / WebP；单张源文件 ≤ 20 MB、边长 ≤ 16384；不合规的文件返回错误。图片内容按 sha256 存进 data/attachments/v1/（同一张图只存一份），工具结果和历史里只记录引用、尺寸与来源路径，所以模型看到的永远是当时读入的字节。成功时图片本身进入上下文，另有一行说明；当前模型若声明不接受图片，图片位置会变成占位文字。只用于图片：文本、目录和其它二进制文件用 js 的 OPFS API 自己读。",
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["path"],
+      properties: {
+        path: { type: "string", description: "图片路径；与 js 相同的 OPFS 相对路径规则" }
+      }
+    },
+    "按路径读取一张图片（PNG/JPEG/GIF/WebP）并送进上下文；文本和其它二进制用 js。",
+    [
+      "看过的图会留在上下文里；同一张图没变不必重复 read_image。",
+      "read_image 只读图片；文本、目录和其它二进制文件用 js 的 OPFS API 自己读、自己列。",
+      "路径与 js 一致：默认从本细胞根算起，cells/... 与 config/... 从 OPFS 根算起；名字里不能带 .. 越出根。",
+      "读图结果会以图片进入上下文（当前模型声明只收文本时变成占位文字），结果行里也会显示图片和来源路径。"
+    ],
+    async (args) => {
+      const path = typeof args.path === "string" ? args.path.trim() : "";
+      if (path === "") return { text: "缺少 path", isError: true };
+      try {
+        const stat = await deps.vfs.stat(path);
+        if (stat.kind !== "file") return { text: `不是文件：${path}（目录用 js 列出）`, isError: true };
+        if (typeof stat.size === "number" && stat.size > MAX_SOURCE_BYTES) {
+          return { text: `图片太大：${path}（${stat.size} 字节，上限 ${MAX_SOURCE_BYTES}）`, isError: true };
+        }
+        const data = await deps.vfs.readBytes(path);
+        const name = path.split("/").filter((part) => part !== "").at(-1);
+        const image = await deps.attachments.admit(data, name);
+        return {
+          text: `已读取图片：${path}（${image.mediaType}，${image.width}×${image.height}，${image.bytes} 字节）`,
+          image,
+          sourcePath: path
+        };
+      } catch (error) {
+        return { text: `读取图片失败：${error instanceof Error ? error.message : String(error)}`, isError: true };
+      }
+    }
+  );
 
   define(
     "js",

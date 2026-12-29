@@ -322,7 +322,10 @@ function startModel() {
     while (lastIndex >= 0 && isContextBlock(messages[lastIndex])) lastIndex -= 1;
     const last = messages[lastIndex];
     if (last && last.role === "tool") {
-      sse(res, textEvents("完成。"));
+      const hasImage =
+        Array.isArray(last.content) && last.content.some((part) => part?.type === "image_url");
+      const hasOmitted = typeof last.content === "string" && last.content.includes("图片已省略");
+      sse(res, textEvents(hasImage ? "看到了工具结果里的图片。" : hasOmitted ? "看到了省略占位。" : "完成。"));
       return;
     }
     if (Array.isArray(last?.content) && last.content.some((part) => part?.type === "image_url")) {
@@ -436,6 +439,10 @@ function startModel() {
           { name: "apply", args: {} }
         ])
       );
+      return;
+    }
+    if (text.includes("读图")) {
+      sse(res, toolCallEvents([{ name: "read_image", args: { path: "probe-dot.png" } }]));
       return;
     }
     if (text.includes("js 写")) {
@@ -660,8 +667,8 @@ async function main() {
     console.log(`  cell id: ${cellId}`);
     const toolNames = await cdp.evaluate(`JSON.stringify([...window.__webCell.cell.tools.byName.keys()].sort())`);
     assert(
-      toolNames === JSON.stringify(["apply", "deps", "js", "verify"]),
-      "the cell exposes only js/apply/deps/verify"
+      toolNames === JSON.stringify(["apply", "deps", "js", "read_image", "verify"]),
+      "the cell exposes js/read_image/apply/deps/verify"
     );
     const noJobsTab = await cdp.evaluate(`![...document.querySelectorAll(".cell-tab")].some((b) => b.id === "cell-tab-jobs")`);
     assert(noJobsTab, "the browser cell shell has no jobs tab");
@@ -1207,6 +1214,84 @@ async function main() {
     })()`);
     assert(historyImage, "history projects the user images with a data url");
 
+    console.log("9b. read_image: path -> admit -> tool message image part -> tool row");
+    const wroteProbeImage = await cdp.evaluate(`(async () => {
+      const root = await navigator.storage.getDirectory();
+      let dir = root;
+      for (const part of ["cells", ${JSON.stringify(cellId)}]) dir = await dir.getDirectoryHandle(part);
+      const handle = await dir.getFileHandle("probe-dot.png", { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(Uint8Array.from(atob(${JSON.stringify(pngBase64)}), (c) => c.charCodeAt(0)));
+      await writable.close();
+      return "ok";
+    })()`);
+    assert(wroteProbeImage === "ok", "the probe writes a picture into the cell's OPFS tree");
+    const beforeReadImage = modelRequests.length;
+    await cdp.evaluate(`window.__webCell.cell.send("读图")`);
+    await waitFor(
+      cdp,
+      "read_image answer recorded",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "message/assistant" && r.data.text === "看到了工具结果里的图片。"))()`
+    );
+    await waitFor(cdp, "read_image turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    const readImageRequest = modelRequests.slice(beforeReadImage).find((messages) =>
+      messages.some(
+        (m) =>
+          m.role === "tool" &&
+          Array.isArray(m.content) &&
+          m.content.some((part) => part?.type === "image_url")
+      )
+    );
+    assert(readImageRequest !== undefined, "the model request carries the read_image result as an image part");
+    const readImageToolMessage = readImageRequest.find(
+      (m) => m.role === "tool" && Array.isArray(m.content)
+    );
+    assert(
+      readImageToolMessage.content.some(
+        (part) => typeof part?.text === "string" && part.text.includes("已读取图片：probe-dot.png")
+      ),
+      "the tool message keeps the text that names the source image"
+    );
+    const readImageSchemas = modelToolSchemas.slice(beforeReadImage);
+    assert(
+      readImageSchemas.some(
+        (tools) => Array.isArray(tools) && tools.some((tool) => tool?.function?.name === "read_image")
+      ),
+      "the model sees the read_image tool schema"
+    );
+    const readImageRecords = JSON.parse(
+      await cdp.evaluate(`(async () => {
+        const records = await window.__webCell.cell.records();
+        const result = [...records].reverse().find((r) => r.type === "tool/result" && r.data.name === "read_image");
+        const message = [...records].reverse().find((r) => r.type === "message/tool" && r.data.name === "read_image");
+        return JSON.stringify({
+          id: result?.data?.image?.id ?? "",
+          mediaType: result?.data?.image?.mediaType ?? "",
+          width: result?.data?.image?.width ?? 0,
+          height: result?.data?.image?.height ?? 0,
+          sourcePath: result?.data?.sourcePath ?? "",
+          messageImage: message?.data?.image?.id ?? ""
+        });
+      })()`)
+    );
+    assert(readImageRecords.id === imageRecords.id, "the same bytes resolve to the same content address");
+    assert(
+      readImageRecords.mediaType === "image/png" &&
+        readImageRecords.width === 1 &&
+        readImageRecords.height === 1 &&
+        readImageRecords.sourcePath === "probe-dot.png" &&
+        readImageRecords.messageImage === readImageRecords.id,
+      "tool/result and message/tool keep the image reference and source path"
+    );
+    const readImageHistory = await cdp.evaluate(`(async () => {
+      const items = await window.__webCell.cell.history();
+      const row = [...items].reverse().find(
+        (item) => item.kind === "tool" && item.phase === "result" && item.name === "read_image"
+      );
+      return !!row && row.image?.url?.startsWith("data:image/png;base64,") && row.sourcePath === "probe-dot.png";
+    })()`);
+    assert(readImageHistory, "history projects the tool result picture with a data url and source path");
+
     await cdp.evaluate(`window.__webCell.cell.saveModel({ provider: "stub", baseURL: "http://127.0.0.1:${MODEL_PORT}", model: "textonly", reasoning: "auto", apiKeyEnv: "STUB_API_KEY", inputModalities: ["text"] })`);
     const beforeTextOnly = modelRequests.length;
     const beforeTextOnlyRecords = await cdp.evaluate(`(async () => (await window.__webCell.cell.records()).length)()`);
@@ -1237,6 +1322,34 @@ async function main() {
         (m) => Array.isArray(m.content) && m.content.some((part) => part?.type === "image_url")
       ),
       "a text-only route gets no image_url part"
+    );
+
+    const beforeTextOnlyReadImage = modelRequests.length;
+    await cdp.evaluate(`window.__webCell.cell.send("读图")`);
+    await waitFor(
+      cdp,
+      "text-only read_image answer recorded",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "message/assistant" && r.data.text === "看到了省略占位。"))()`
+    );
+    await waitFor(cdp, "text-only read_image turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    const textOnlyReadImageRequest = modelRequests.slice(beforeTextOnlyReadImage).find((messages) =>
+      messages.some(
+        (m) =>
+          m.role === "tool" &&
+          typeof m.content === "string" &&
+          m.content.includes("已读取图片：probe-dot.png") &&
+          m.content.includes("图片已省略")
+      )
+    );
+    assert(
+      textOnlyReadImageRequest !== undefined,
+      "a text-only route receives the read_image placeholder instead of the picture"
+    );
+    assert(
+      !textOnlyReadImageRequest.some(
+        (m) => Array.isArray(m.content) && m.content.some((part) => part?.type === "image_url")
+      ),
+      "a text-only read_image request carries no image_url part"
     );
     await cdp.evaluate(`window.__webCell.cell.followDefault()`);
 
