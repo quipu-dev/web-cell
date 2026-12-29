@@ -6,6 +6,7 @@
  *  - a line in `data/run.log`.
  */
 import { Vfs } from "./vfs.js";
+import { parseDependencies } from "./deps.js";
 import type { CellCtx } from "./ctx.js";
 
 const SHELL_BARE = /^(react|react-dom|react-markdown|remark-gfm)(\/|$)/;
@@ -52,8 +53,17 @@ function resolvesInside(specifier: string, file: string, dir: string): boolean {
   return resolved === dir || resolved.startsWith(`${dir}/`);
 }
 
+async function installedPackages(vfs: Vfs): Promise<Set<string>> {
+  try {
+    return new Set(Object.keys(parseDependencies(await vfs.readText("deps.json")).packages));
+  } catch {
+    return new Set();
+  }
+}
+
 export async function checkBoundary(vfs: Vfs): Promise<string[]> {
   const violations: string[] = [];
+  const installed = await installedPackages(vfs);
 
   for (const file of await walk(vfs, "src/shell")) {
     if (!/\.(ts|tsx)$/.test(file) || /\.test\.tsx?$/.test(file)) continue;
@@ -61,7 +71,7 @@ export async function checkBoundary(vfs: Vfs): Promise<string[]> {
     for (const specifier of importsOf(text)) {
       if (specifier.startsWith(".")) {
         if (!resolvesInside(specifier, file, "src/shell")) violations.push(`${file}: 越出 src/shell 的导入 ${specifier}`);
-      } else if (!SHELL_BARE.test(specifier)) {
+      } else if (!SHELL_BARE.test(specifier) && !installed.has(specifier)) {
         violations.push(`${file}: shell 不能导入 ${specifier}`);
       }
     }
@@ -73,7 +83,7 @@ export async function checkBoundary(vfs: Vfs): Promise<string[]> {
     for (const specifier of importsOf(text)) {
       if (specifier.startsWith(".")) {
         if (!resolvesInside(specifier, file, "src/stage")) violations.push(`${file}: 越出 src/stage 的导入 ${specifier}`);
-      } else if (!STAGE_BARE.test(specifier)) {
+      } else if (!STAGE_BARE.test(specifier) && !installed.has(specifier)) {
         violations.push(`${file}: stage 不能导入 ${specifier}`);
       }
     }

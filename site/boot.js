@@ -178,8 +178,18 @@ async function readName(cellId) {
 
 // ---------- vendor blob URLs ----------
 
+/** Replace `__VENDOR:<spec>` tokens with the blob URLs of the vendor files they name. */
+function fillVendorTokens(text, vendorFiles) {
+  const pairs = Object.entries(VENDOR_TOKENS).sort((a, b) => b[0].length - a[0].length);
+  let out = text;
+  for (const [token, file] of pairs) {
+    if (vendorFiles[file] !== undefined) out = out.split(token).join(vendorFiles[file]);
+  }
+  return out;
+}
+
 async function loadVendor(cellId) {
-  const urls = {};
+  const files = {};
   for (const name of VENDOR_ORDER) {
     let text;
     try {
@@ -187,20 +197,63 @@ async function loadVendor(cellId) {
     } catch {
       throw new Error(`缺少 cells/${cellId}/vendor/${name}：这个 cell 的闭包不完整（可用主页文件浏览器查看）`);
     }
-    const pairs = Object.entries(VENDOR_TOKENS).sort((a, b) => b[0].length - a[0].length);
-    for (const [token, dep] of pairs) {
-      if (urls[dep] !== undefined) text = text.split(token).join(urls[dep]);
-    }
-    urls[name] = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+    files[name] = URL.createObjectURL(new Blob([fillVendorTokens(text, files)], { type: "text/javascript" }));
   }
-  return {
-    react: urls["react.js"],
-    "react/jsx-runtime": urls["react-jsx-runtime.js"],
-    "react-dom": urls["react-dom.js"],
-    "react-dom/client": urls["react-dom-client.js"],
-    "react-markdown": urls["react-markdown.js"],
-    "remark-gfm": urls["remark-gfm.js"]
+  const bare = {
+    react: files["react.js"],
+    "react/jsx-runtime": files["react-jsx-runtime.js"],
+    "react-dom": files["react-dom.js"],
+    "react-dom/client": files["react-dom-client.js"],
+    "react-markdown": files["react-markdown.js"],
+    "remark-gfm": files["remark-gfm.js"]
   };
+  return { files, bare };
+}
+
+/**
+ * Installed dependency chunks (`deps.json`) as bare-specifier blob URLs. Read
+ * fresh on every build so a package installed mid-session resolves on the
+ * next `apply`.
+ */
+async function loadDependencies(cellId, vendorFiles, cache) {
+  let raw = "{}";
+  try {
+    raw = await opfs.readText(`cells/${cellId}/deps.json`);
+  } catch {
+    return {};
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  const packages =
+    parsed !== null && typeof parsed === "object" && parsed.packages !== null && typeof parsed.packages === "object"
+      ? parsed.packages
+      : {};
+  const bare = {};
+  for (const [specifier, meta] of Object.entries(packages)) {
+    const chunk = meta !== null && typeof meta === "object" && typeof meta.chunk === "string" ? meta.chunk : "";
+    if (chunk === "") continue;
+    let text;
+    try {
+      text = await opfs.readText(`cells/${cellId}/${chunk}`);
+    } catch {
+      continue;
+    }
+    const key = `${specifier}:${chunk}`;
+    const cached = cache.get(key);
+    if (cached !== undefined && cached.text === text) {
+      bare[specifier] = cached.url;
+      continue;
+    }
+    if (cached !== undefined) URL.revokeObjectURL(cached.url);
+    const url = URL.createObjectURL(new Blob([fillVendorTokens(text, vendorFiles)], { type: "text/javascript" }));
+    cache.set(key, { text, url });
+    bare[specifier] = url;
+  }
+  return bare;
 }
 
 // ---------- esbuild worker ----------
@@ -301,20 +354,25 @@ async function openCell(cellId) {
   resetRoot();
   const state = { cellId, handle: null, latestBuild: null, ctx: null, vendorUrls: null };
   current = state;
-  let vendorUrls;
+  let vendor;
   try {
-    vendorUrls = await loadVendor(cellId);
+    vendor = await loadVendor(cellId);
   } catch (error) {
     showCellError(`读取 vendor 失败：${error.message}`);
     return;
   }
   const name = await readName(cellId);
   const build = getBuilder();
+  const depsCache = new Map();
+  const bareUrls = async () => ({
+    ...vendor.bare,
+    ...(await loadDependencies(cellId, vendor.files, depsCache))
+  });
   const ctx = {
     cellId,
     name,
     buildSource: async () => {
-      const outcome = await build.build(cellId, vendorUrls);
+      const outcome = await build.build(cellId, await bareUrls());
       if (!outcome.ok) return { ok: false, log: outcome.log };
       const entryUrl = URL.createObjectURL(new Blob([outcome.js], { type: "text/javascript" }));
       state.latestBuild = { entryUrl, css: outcome.css ?? "" };
@@ -325,8 +383,8 @@ async function openCell(cellId) {
     }
   };
   state.ctx = ctx;
-  state.vendorUrls = vendorUrls;
-  const first = await build.build(cellId, vendorUrls);
+  state.vendorUrls = vendor.bare;
+  const first = await build.build(cellId, await bareUrls());
   if (!first.ok) {
     showCellError(`构建失败：\n${first.log}`);
     await appendLog(cellId, `open build failed: ${String(first.log).slice(0, 500)}`);

@@ -11,9 +11,11 @@
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
+import { createHash } from "node:crypto";
 import { readFile, rm, mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const siteDir = join(root, "dist", "site");
@@ -21,6 +23,7 @@ const profileDir = join(root, ".tmp", "probe-profile");
 
 const SITE_PORT = 18130;
 const MODEL_PORT = 18131;
+const REGISTRY_PORT = 18132;
 const CDP_PORT = 19223;
 
 const CSP =
@@ -61,6 +64,131 @@ const STAGE_HELLO = `export default function Stage(_props: { cell: unknown }) {
   return <div style={{ padding: 24, fontSize: 20 }}>Hello from the cell</div>;
 }
 `;
+
+const STAGE_DEPS = `import { useState } from "react";
+import isOdd from "is-odd";
+import { useLabel } from "stub-react-hook";
+
+export default function Stage(_props: { cell: unknown }) {
+  const [count] = useState(3);
+  const label = useLabel();
+  return (
+    <div style={{ padding: 24, fontSize: 20 }}>
+      {isOdd(count) ? "奇数" : "偶数"} · {label}
+    </div>
+  );
+}
+`;
+
+function tarBytes(files) {
+  const chunks = [];
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.from(content, "utf8");
+    const header = Buffer.alloc(512);
+    header.write(`package/${name}`, 0, 100, "utf8");
+    header.write("0000644\0", 100);
+    header.write("0000000\0", 108);
+    header.write("0000000\0", 116);
+    header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124);
+    header.write("00000000000\0", 136);
+    header.write("0", 156);
+    header.write("ustar\0", 257);
+    header.write("00", 263);
+    const padded = Buffer.alloc(Math.ceil(data.length / 512) * 512);
+    data.copy(padded);
+    chunks.push(header, padded);
+  }
+  chunks.push(Buffer.alloc(1024));
+  return Buffer.concat(chunks);
+}
+
+const STUB_PACKAGES = {
+  "is-number": {
+    version: "7.0.0",
+    files: {
+      "package.json": JSON.stringify({ name: "is-number", version: "7.0.0", main: "index.js" }),
+      "index.js": 'module.exports = function isNumber(value) { return typeof value === "number"; };\n'
+    }
+  },
+  "is-odd": {
+    version: "3.0.1",
+    files: {
+      "package.json": JSON.stringify({
+        name: "is-odd",
+        version: "3.0.1",
+        main: "index.js",
+        dependencies: { "is-number": "^7.0.0" }
+      }),
+      "index.js":
+        'const isNumber = require("is-number");\nmodule.exports = function isOdd(value) {\n  if (!isNumber(value)) throw new TypeError("expected a number");\n  return Math.abs(value % 2) === 1;\n};\n'
+    }
+  },
+  "stub-react-hook": {
+    version: "1.0.0",
+    files: {
+      "package.json": JSON.stringify({ name: "stub-react-hook", version: "1.0.0", module: "module.js", main: "module.js" }),
+      "module.js":
+        'import { useState } from "react";\nexport function useLabel() {\n  const [value] = useState("hook-ok");\n  return value;\n}\n'
+    }
+  },
+  "bad-integrity": {
+    version: "1.0.0",
+    files: {
+      "package.json": JSON.stringify({ name: "bad-integrity", version: "1.0.0", main: "index.js" }),
+      "index.js": "module.exports = 1;\n"
+    }
+  }
+};
+
+function startRegistry() {
+  const base = `http://127.0.0.1:${REGISTRY_PORT}`;
+  const prepared = {};
+  for (const [name, spec] of Object.entries(STUB_PACKAGES)) {
+    const tgz = gzipSync(tarBytes(spec.files));
+    const real = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
+    prepared[name] = {
+      ...spec,
+      tgz,
+      integrity: name === "bad-integrity" ? `sha512-${createHash("sha512").update("nope").digest("base64")}` : real
+    };
+  }
+  const server = createServer((req, res) => {
+    const headers = { "content-type": "application/json", "access-control-allow-origin": "*" };
+    try {
+      const path = decodeURIComponent(new URL(req.url, base).pathname).slice(1);
+      const segments = path.split("/");
+      const name = segments[0];
+      const pkg = prepared[name];
+      if (!pkg) {
+        res.writeHead(404, headers);
+        res.end("{}");
+        return;
+      }
+      if (segments.length === 1) {
+        const manifest = {
+          name,
+          version: pkg.version,
+          ...(name === "is-odd" ? { dependencies: { "is-number": "^7.0.0" } } : {}),
+          dist: { tarball: `${base}/${name}/-/${name}-${pkg.version}.tgz`, integrity: pkg.integrity }
+        };
+        res.writeHead(200, headers);
+        res.end(JSON.stringify({ "dist-tags": { latest: pkg.version }, versions: { [pkg.version]: manifest } }));
+        return;
+      }
+      if (segments.length === 3 && segments[1] === "-") {
+        res.writeHead(200, { "content-type": "application/octet-stream", "access-control-allow-origin": "*" });
+        res.end(pkg.tgz);
+        return;
+      }
+      res.writeHead(404, headers);
+      res.end("{}");
+    } catch {
+      res.writeHead(400, headers);
+      res.end("{}");
+    }
+  });
+  return new Promise((resolveServer) => server.listen(REGISTRY_PORT, "127.0.0.1", () => resolveServer(server)));
+}
 
 function sse(res, events) {
   res.writeHead(200, {
@@ -144,6 +272,40 @@ function startModel() {
         res,
         toolCallEvents([
           { name: "js", args: { code: "await new Promise((r) => setTimeout(r, 30000)); return 'late';" } }
+        ])
+      );
+      return;
+    }
+    if (text.includes("装依赖")) {
+      sse(
+        res,
+        toolCallEvents([
+          {
+            name: "deps",
+            args: {
+              add: "is-odd@3.0.1, stub-react-hook@1.0.0",
+              registry: `http://127.0.0.1:${REGISTRY_PORT}`
+            }
+          }
+        ])
+      );
+      return;
+    }
+    if (text.includes("试试坏包")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "deps", args: { add: "bad-integrity@1.0.0", registry: `http://127.0.0.1:${REGISTRY_PORT}` } }
+        ])
+      );
+      return;
+    }
+    if (text.includes("用依赖")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_DEPS } },
+          { name: "apply", args: {} }
         ])
       );
       return;
@@ -274,6 +436,7 @@ async function main() {
   await mkdir(profileDir, { recursive: true });
   const site = await startSite();
   const model = await startModel();
+  const registry = await startRegistry();
   const chrome = spawn(
     "google-chrome",
     [
@@ -629,7 +792,64 @@ async function main() {
     );
     await cdp.evaluate(`window.__webCell.cell.followDefault()`);
 
-    console.log("10. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
+    console.log("10. deps: install from a registry, bundle a chunk, import it in stage");
+    await cdp.evaluate(`window.__webCell.cell.send("装依赖")`);
+    await waitFor(
+      cdp,
+      "deps installed",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "tool/result" && r.data.name === "deps" && r.data.ok !== false && String(r.data.preview).includes("已安装 is-odd@3.0.1")))()`
+    );
+    await waitFor(cdp, "deps turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    const depsState = JSON.parse(
+      await cdp.evaluate(`(async () => {
+        const root = await navigator.storage.getDirectory();
+        let dir = root;
+        for (const part of ["cells", ${JSON.stringify(cellId)}]) dir = await dir.getDirectoryHandle(part);
+        const text = await (await (await dir.getFileHandle("deps.json")).getFile()).text();
+        const deps = JSON.parse(text);
+        const odd = deps.packages?.["is-odd"];
+        const hook = deps.packages?.["stub-react-hook"];
+        let chunkSize = 0;
+        if (odd?.chunk) {
+          const parts = odd.chunk.split("/");
+          let d = dir;
+          for (const p of parts.slice(0, -1)) d = await d.getDirectoryHandle(p);
+          chunkSize = (await (await d.getFileHandle(parts[parts.length - 1])).getFile()).size;
+        }
+        return JSON.stringify({ odd, hook, chunkSize });
+      })()`)
+    );
+    assert(depsState.odd?.version === "3.0.1", "deps.json records the installed version");
+    assert(String(depsState.odd?.integrity ?? "").startsWith("sha512-"), "deps.json records the verified integrity");
+    assert(
+      depsState.odd?.chunk === "vendor/deps/is-odd.js" && depsState.chunkSize > 0,
+      "the bundled chunk is written under vendor/deps"
+    );
+    assert(depsState.odd?.dependencies?.["is-number"] === "7.0.0", "the transitive dependency closure is resolved");
+    assert(
+      Array.isArray(depsState.hook?.externals) && depsState.hook.externals.includes("react"),
+      "the chunk record lists react as external"
+    );
+
+    await cdp.evaluate(`window.__webCell.cell.send("试试坏包")`);
+    await waitFor(
+      cdp,
+      "bad integrity rejected",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "tool/result" && r.data.name === "deps" && r.data.ok === false && String(r.data.preview).includes("integrity")))()`
+    );
+    await waitFor(cdp, "bad dep turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    assert(true, "a tarball failing integrity is rejected before it is stored");
+
+    await cdp.evaluate(`window.__webCell.cell.send("用依赖")`);
+    await waitFor(
+      cdp,
+      "stage renders dependency output",
+      `document.querySelector(".stage") && document.querySelector(".stage").textContent.includes("奇数 · hook-ok")`
+    );
+    await waitFor(cdp, "deps stage settled", "window.__webCell && window.__webCell.cell.running === false");
+    assert(true, "stage imports installed packages and shares the vendor React instance");
+
+    console.log("11. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
     await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
     await waitFor(cdp, "cell view active again", `document.getElementById("cell").hidden === false && !!document.querySelector(".cell-ball")`);
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
@@ -690,6 +910,7 @@ async function main() {
     chrome.kill("SIGKILL");
     site.close();
     model.close();
+    registry.close();
     await rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }

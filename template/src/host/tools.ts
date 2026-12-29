@@ -4,6 +4,13 @@
  * cell's TypeScript and swaps the running generation.
  */
 import { Vfs, VfsError } from "./vfs.js";
+import {
+  DEFAULT_REGISTRY,
+  describeDependencies,
+  installDependencies,
+  removeDependencies,
+  splitList
+} from "./deps.js";
 
 export type ToolResult = { text: string; isError?: boolean; reload?: boolean };
 
@@ -298,6 +305,53 @@ export function createTools(deps: ToolDeps): { tools: ToolDef[]; byName: Map<str
       "apply 会在当前回合结束后切换到新代码，不需要再发消息确认。"
     ],
     async () => deps.apply()
+  );
+
+  define(
+    "deps",
+    "管理本细胞的 npm 依赖：add 从 registry 下载并校验 integrity、连同递归 dependencies 用 esbuild-wasm 打成一个 ESM chunk 写进 vendor/deps/，同时更新 deps.json；react、react-dom 等保持 external，与细胞 vendor 共用同一个实例。remove 移除已安装的包；都不传则列出已安装。装完后源码可直接 import 包名，再 apply。",
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        add: { type: "string", description: "安装：name@version 或 name（latest），多个用逗号分隔" },
+        remove: { type: "string", description: "移除已安装的包名，多个用逗号分隔" },
+        registry: { type: "string", description: "可选：npm registry 地址，默认 https://registry.npmjs.org" }
+      }
+    },
+    "安装/移除 npm 依赖（打进 vendor/deps/ 并写 deps.json）；不传参数列出已安装。",
+    [
+      "需要第三方库时用 deps 的 add 安装（如 is-number@7.0.0），之后源码直接 import 包名再 apply。",
+      "只支持包根入口（import \"name\"），不支持子路径导入；Node 内置模块在浏览器里不可用。",
+      "同一包名只保留一个版本：递归依赖范围冲突会报错，换版本先 remove 再 add。"
+    ],
+    async (args, context) => {
+      const add = typeof args.add === "string" ? args.add.trim() : "";
+      const remove = typeof args.remove === "string" ? args.remove.trim() : "";
+      const registry =
+        typeof args.registry === "string" && args.registry.trim() !== "" ? args.registry.trim() : DEFAULT_REGISTRY;
+      if (add === "" && remove === "") return { text: await describeDependencies(deps.vfs) };
+      const lines: string[] = [];
+      if (remove !== "") {
+        const removed = await removeDependencies(deps.vfs, splitList(remove));
+        lines.push(removed.length === 0 ? "没有移除任何包" : `已移除：${removed.join("、")}`);
+      }
+      if (add !== "") {
+        const installed = await installDependencies(deps.vfs, splitList(add), {
+          registry,
+          signal: context.signal
+        });
+        for (const item of installed) {
+          const closure = Object.entries(item.dependencies)
+            .map(([name, version]) => `${name}@${version}`)
+            .join("、");
+          lines.push(
+            `已安装 ${item.name}@${item.version} → ${item.chunk}（${item.chunkBytes} 字节；integrity ${item.integrity.slice(0, 28)}…；external：${item.externals.join("、") || "无"}；依赖：${closure || "无"}）`
+          );
+        }
+      }
+      return { text: lines.join("\n") };
+    }
   );
 
   const byName = new Map(tools.map((tool) => [tool.name, tool]));

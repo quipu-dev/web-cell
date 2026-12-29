@@ -95,7 +95,13 @@ self.onmessage = async (event) => {
           }
           const url = vendorUrls[args.path];
           if (url) return { path: url, external: true };
-          return { errors: [{ text: `未预打包的依赖：${args.path}（当前只支持 react、react-dom、react-markdown、remark-gfm）` }] };
+          return {
+            errors: [
+              {
+                text: `未安装的依赖：${args.path}（内置支持 react、react-dom、react-markdown、remark-gfm；其他包用 deps 工具安装后再 apply）`
+              }
+            ]
+          };
         });
         build.onLoad({ filter: /.*/, namespace: "cell" }, async (args) => {
           const text = await readCellFile(cellId, args.path);
