@@ -11,6 +11,7 @@ import {
   removeDependencies,
   splitList
 } from "./deps.js";
+import { Verifier } from "./verify.js";
 
 export type ToolResult = { text: string; isError?: boolean; reload?: boolean };
 
@@ -183,8 +184,14 @@ export type ToolDeps = {
   apply: () => Promise<ToolResult>;
 };
 
-export function createTools(deps: ToolDeps): { tools: ToolDef[]; byName: Map<string, ToolDef>; activeWorkers: Set<() => void> } {
+export function createTools(deps: ToolDeps): {
+  tools: ToolDef[];
+  byName: Map<string, ToolDef>;
+  activeWorkers: Set<() => void>;
+  dispose: () => void;
+} {
   const activeWorkers = new Set<() => void>();
+  const verifier = new Verifier();
   const tools: ToolDef[] = [];
 
   const define = (
@@ -354,6 +361,18 @@ export function createTools(deps: ToolDeps): { tools: ToolDef[]; byName: Map<str
     }
   );
 
+  define(
+    "verify",
+    "用 TypeScript 做类型检查（tsc --noEmit）：检查 src/ 下全部 .ts/.tsx（跳过 *.test.ts）。只读检查，不改文件、不构建、不热替换；错误回到下一轮上下文。verify 与 apply 互相独立：apply 只做边界检查和 esbuild 构建，不查类型。",
+    { type: "object", additionalProperties: false, properties: {} },
+    "用 TypeScript 类型检查 src/（tsc --noEmit）；不构建、不换代码。",
+    [
+      "verify 只查类型，不检查边界也不构建；要让改动生效仍需 apply。",
+      "已安装的依赖（deps.json 里的包）在 verify 里按 any 处理，不做类型检查。"
+    ],
+    async (_args, context) => verifier.run(deps.vfs.cellId, context.signal)
+  );
+
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
-  return { tools, byName, activeWorkers };
+  return { tools, byName, activeWorkers, dispose: () => verifier.dispose() };
 }

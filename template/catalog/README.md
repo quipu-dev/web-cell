@@ -6,3 +6,4 @@
 - `shell.md`：对话面板外壳（`src/shell/`），harness 的一部分，可改。
 - `apply.md`：`apply` 的校验、构建、快照与热替换。
 - `deps.md`：`deps` 工具的依赖安装、打包与 `deps.json`。
+- `verify.md`：`verify` 的浏览器内类型检查。

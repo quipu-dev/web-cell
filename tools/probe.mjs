@@ -65,6 +65,12 @@ const STAGE_HELLO = `export default function Stage(_props: { cell: unknown }) {
 }
 `;
 
+const STAGE_BAD_TYPES = `export default function Stage(_props: { cell: unknown }) {
+  const count: number = "not a number";
+  return <div style={{ padding: 24, fontSize: 20 }}>{count}</div>;
+}
+`;
+
 const STAGE_DEPS = `import { useState } from "react";
 import isOdd from "is-odd";
 import { useLabel } from "stub-react-hook";
@@ -306,6 +312,26 @@ function startModel() {
         toolCallEvents([
           { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_DEPS } },
           { name: "apply", args: {} }
+        ])
+      );
+      return;
+    }
+    if (text.includes("写错类型")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_BAD_TYPES } },
+          { name: "verify", args: {} }
+        ])
+      );
+      return;
+    }
+    if (text.includes("修好类型")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_HELLO } },
+          { name: "verify", args: {} }
         ])
       );
       return;
@@ -849,7 +875,46 @@ async function main() {
     await waitFor(cdp, "deps stage settled", "window.__webCell && window.__webCell.cell.running === false");
     assert(true, "stage imports installed packages and shares the vendor React instance");
 
-    console.log("11. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
+    console.log("11. verify: TypeScript type check in a Worker, independent from apply");
+    const verifyDeps = JSON.parse(
+      await cdp.evaluate(`(async () => {
+        const cell = window.__webCell.cell;
+        const tool = cell.tools.byName.get("verify");
+        const result = await tool.run({}, { signal: new AbortController().signal, turnId: "probe", toolCallId: "probe-verify" });
+        return JSON.stringify(result);
+      })()`)
+    );
+    assert(
+      verifyDeps.isError !== true && String(verifyDeps.text).includes("类型检查通过"),
+      "verify passes on the template plus installed deps"
+    );
+
+    await cdp.evaluate(`window.__webCell.cell.send("写错类型")`);
+    await waitFor(
+      cdp,
+      "verify reports the type error",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "tool/result" && r.data.name === "verify" && r.data.ok === false && String(r.data.preview).includes("TS2322") && String(r.data.preview).includes("src/stage/App.tsx")))()`
+    );
+    await waitFor(cdp, "bad types turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    await cdp.evaluate(`window.__webCell.cell.send("修好类型")`);
+    await waitFor(
+      cdp,
+      "verify passes after the fix",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "tool/result" && r.data.name === "verify" && r.data.ok !== false && String(r.data.preview).includes("类型检查通过")))()`
+    );
+    await waitFor(cdp, "fixed types turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    const verifyState = JSON.parse(
+      await cdp.evaluate(`(async () => {
+        const records = await window.__webCell.cell.records();
+        const failed = records.find((r) => r.type === "tool/result" && r.data.name === "verify" && r.data.ok === false);
+        const passed = records.find((r) => r.type === "tool/result" && r.data.name === "verify" && r.data.ok !== false);
+        return JSON.stringify({ failed: failed ? String(failed.data.preview) : "", passed: passed ? String(passed.data.preview) : "" });
+      })()`)
+    );
+    assert(verifyState.failed.includes("TS2322"), "verify catches the type error that esbuild would accept");
+    assert(verifyState.passed.includes("类型检查通过"), "verify passes on the clean source");
+
+    console.log("12. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
     await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
     await waitFor(cdp, "cell view active again", `document.getElementById("cell").hidden === false && !!document.querySelector(".cell-ball")`);
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });

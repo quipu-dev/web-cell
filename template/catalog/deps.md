@@ -9,4 +9,4 @@ description: deps：从 npm registry 安装依赖，打包成 vendor/deps 里的
 - 记录：`deps.json` 的 `packages[name]` 记 `version`、`integrity`、`chunk`、`externals` 与依赖闭包的版本；`apply` 的边界检查允许 stage/shell 导入这里列出的包名。
 - `remove`：删掉记录与 chunk；都不传则列出已安装。
 
-限制：只支持包根入口（`import "name"`），不支持子路径；Node 内置模块不可用；peer / optional 依赖不装（打包时缺模块会报错）。
+限制：只支持包根入口（`import "name"`），不支持子路径；Node 内置模块不可用；peer / optional 依赖不装（打包时缺模块会报错）。`verify` 把这些包按 `any` 处理，不做类型检查。

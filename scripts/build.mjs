@@ -8,6 +8,7 @@
  *  - `esbuild/esbuild.js` + `esbuild/esbuild.wasm` from esbuild-wasm.
  */
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,6 +106,49 @@ async function main() {
   await mkdir(join(out, "esbuild"), { recursive: true });
   await cp(join(wasmDir, "esm", "browser.js"), join(out, "esbuild", "esbuild.js"));
   await cp(join(wasmDir, "esbuild.wasm"), join(out, "esbuild", "esbuild.wasm"));
+
+  // 5. TypeScript compiler, libs and @types for the verify Worker
+  const tsLibDir = join(root, "node_modules", "typescript", "lib");
+  await mkdir(join(out, "ts", "lib"), { recursive: true });
+  await cp(join(tsLibDir, "typescript.js"), join(out, "ts", "typescript.js"));
+  const copiedLibs = [];
+  for (const name of await readdir(tsLibDir)) {
+    if (/^lib\..*\.d\.ts$/.test(name)) {
+      await cp(join(tsLibDir, name), join(out, "ts", "lib", name));
+      copiedLibs.push(name);
+    }
+  }
+  // The verify worker prefetches exactly the libs its compiler options reference.
+  const libClosure = new Set();
+  const pendingLibs = ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts", "lib.dom.asynciterable.d.ts"];
+  while (pendingLibs.length > 0) {
+    const name = pendingLibs.pop();
+    if (libClosure.has(name) || !copiedLibs.includes(name)) continue;
+    libClosure.add(name);
+    const text = await readFile(join(tsLibDir, name), "utf8");
+    for (const match of text.matchAll(/\/\/\/\s*<reference\s+lib="([^"]+)"/g)) {
+      pendingLibs.push(`lib.${match[1]}.d.ts`);
+    }
+  }
+  await writeFile(join(out, "ts", "lib-manifest.json"), `${JSON.stringify({ files: [...libClosure].sort() }, null, 2)}\n`);
+
+  const fromReact = createRequire(realpathSync(join(root, "node_modules/@types/react/package.json")));
+  const typePackages = [
+    { dir: dirname(realpathSync(join(root, "node_modules/@types/react/package.json"))), prefix: "react" },
+    { dir: dirname(realpathSync(join(root, "node_modules/@types/react-dom/package.json"))), prefix: "react-dom" },
+    { dir: dirname(fromReact.resolve("csstype/package.json")), prefix: "csstype" }
+  ];
+  const typeFiles = [];
+  for (const { dir, prefix } of typePackages) {
+    for (const file of await walk(dir)) {
+      if (!file.endsWith(".d.ts")) continue;
+      await mkdir(dirname(join(out, "ts", "types", prefix, file)), { recursive: true });
+      await cp(join(dir, file), join(out, "ts", "types", prefix, file));
+      typeFiles.push(`${prefix}/${file}`);
+    }
+  }
+  typeFiles.sort();
+  await writeFile(join(out, "ts", "types-manifest.json"), `${JSON.stringify({ files: typeFiles }, null, 2)}\n`);
 
   const sizes = [];
   for (const file of await walk(out)) {

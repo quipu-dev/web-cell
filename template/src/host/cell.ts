@@ -81,7 +81,7 @@ export class Cell {
   readonly vfs: Vfs;
   readonly sessions: SessionStore;
   readonly attachments: AttachmentStore;
-  readonly tools: { tools: ToolDef[]; byName: Map<string, ToolDef>; activeWorkers: Set<() => void> };
+  readonly tools: { tools: ToolDef[]; byName: Map<string, ToolDef>; activeWorkers: Set<() => void>; dispose(): void };
   name: string;
   systemPrompt = buildSystemPrompt();
   sessionId = "";
@@ -679,6 +679,7 @@ export class Cell {
     this.disposed = true;
     this.stop();
     for (const cancel of [...this.tools.activeWorkers]) cancel();
+    this.tools.dispose();
     this.#listeners.clear();
   }
 }
