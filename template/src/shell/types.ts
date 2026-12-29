@@ -149,8 +149,20 @@ export type JobOutput = {
 
 /** A picture stored in the cell, addressed by content. */
 export type ToolImage =
-  | { id: string; mediaType: string; width?: number; height?: number }
-  | { path: string; mime: string };
+  | { id: string; mediaType: string; width?: number; height?: number; url?: string }
+  | { path: string; mime: string; url?: string };
+
+/**
+ * Where the browser loads a picture from. A host that has no HTTP routes (the
+ * in-browser cell) fills `url` with a data URL; the HTTP host leaves it out and
+ * the request addresses the attachment store by id or path.
+ */
+export function imageSource(image: ToolImage): string {
+  if (image.url !== undefined) return image.url;
+  return "id" in image
+    ? `/api/attachment/${encodeURIComponent(image.id)}`
+    : `/api/raw?path=${encodeURIComponent(image.path)}`;
+}
 
 /**
  * A sentence the reader typed while a turn was running.

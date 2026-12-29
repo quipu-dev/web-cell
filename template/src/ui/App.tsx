@@ -111,9 +111,12 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
     };
   }, [cell, reloadHistory, refreshSessions, refreshConfig]);
 
-  const send = async (text: string, _images?: ToolImage[]): Promise<boolean> => {
+  const imageRefs = (images?: ToolImage[]): { id: string }[] =>
+    (images ?? []).flatMap((image) => ("id" in image ? [{ id: image.id }] : []));
+
+  const send = async (text: string, images?: ToolImage[]): Promise<boolean> => {
     setError(undefined);
-    const result = await cell.send(text);
+    const result = await cell.send(text, imageRefs(images));
     if (!result.ok) {
       setError(result.error);
       return false;
@@ -121,13 +124,22 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
     return true;
   };
 
-  const steer = async (text: string): Promise<void> => {
-    const result = await cell.steer(text);
+  const steer = async (text: string, images?: ToolImage[]): Promise<void> => {
+    const result = await cell.steer(text, imageRefs(images));
     if (!result.ok) setError(result.error);
   };
 
-  const attach = async (_file: File, _name?: string): Promise<ToolImage> => {
-    throw new Error("浏览器 cell 暂不支持图片附件");
+  const attach = async (file: File, name?: string): Promise<ToolImage> => {
+    const data = new Uint8Array(await file.arrayBuffer());
+    const ref = await cell.admitAttachment(data, name ?? file.name);
+    const url = await cell.attachmentUrl(ref.id);
+    return {
+      id: ref.id,
+      mediaType: ref.mediaType,
+      width: ref.width,
+      height: ref.height,
+      ...(url === "" ? {} : { url })
+    };
   };
 
   const stop = (): void => cell.stop();

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Item, OutboxItem, ToolImage } from "../types.js";
+import { imageSource } from "../types.js";
 import { groupTurns } from "../transcript.js";
 import { usePersistentState } from "../hooks/usePersistentState.js";
 import { followAfterScroll, movedUpByHand, takeFollowHold } from "../scroll.js";
@@ -313,14 +314,7 @@ export function Chat(props: {
         <div className="composer-attachments">
           {pending.map((image) => (
             <span className="composer-image" key={"id" in image ? image.id : image.path}>
-              <img
-                src={
-                  "id" in image
-                    ? `/api/attachment/${encodeURIComponent(image.id)}`
-                    : `/api/raw?path=${encodeURIComponent(image.path)}`
-                }
-                alt="待发送的图片"
-              />
+              <img src={imageSource(image)} alt="待发送的图片" />
               <button
                 type="button"
                 aria-label="移除这张图片"

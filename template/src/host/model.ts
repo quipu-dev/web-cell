@@ -13,17 +13,21 @@ export type ModelProfile = {
   maxOutputTokens?: number;
   sessionHeader?: string;
   contextWindow?: number;
+  /** Inputs the model accepts; omitted means images work, a text-only route gets placeholders. */
+  inputModalities?: ("text" | "image")[];
 };
 
 export type ToolCall = { id: string; name: string; arguments: Record<string, unknown> };
 
-export type ChatMessage = {
-  role: "user" | "assistant" | "tool";
-  content: string;
-  reasoning?: string;
-  toolCalls?: ToolCall[];
-  toolCallId?: string;
-};
+/** One piece of a user message: text, or a picture as a data URL. */
+export type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+export type ChatMessage =
+  | { role: "user"; content: string | ChatContentPart[] }
+  | { role: "assistant"; content: string; reasoning?: string; toolCalls?: ToolCall[] }
+  | { role: "tool"; content: string; toolCallId: string };
 
 export type Usage = {
   inputTokens?: number;

@@ -152,6 +152,40 @@ export class Vfs {
     }
   }
 
+  async readBytes(path: string): Promise<Uint8Array> {
+    let dir: FileSystemDirectoryHandle;
+    let name: string;
+    try {
+      ({ dir, name } = await this.#locate(path));
+    } catch {
+      throw new VfsError(`不存在：${path}`);
+    }
+    try {
+      const handle = await dir.getFileHandle(name);
+      const file = await handle.getFile();
+      return new Uint8Array(await file.arrayBuffer());
+    } catch {
+      throw new VfsError(`不存在或不是文件：${path}`);
+    }
+  }
+
+  async writeBytes(path: string, data: Uint8Array): Promise<void> {
+    const parts = this.partsOf(path);
+    if (parts.length === 0) throw new VfsError("路径不能是根目录");
+    if (parts.length === 3 && parts[0] === "cells" && parts[2] === "agent.json") {
+      throw new VfsError("agent.json 只能按文本写入（身份文件）");
+    }
+    const name = parts[parts.length - 1]!;
+    const dir = await this.#dir(parts.slice(0, -1), true);
+    const handle = await dir.getFileHandle(name, { create: true });
+    const writable = await handle.createWritable();
+    try {
+      await writable.write(data as unknown as Uint8Array<ArrayBuffer>);
+    } finally {
+      await writable.close();
+    }
+  }
+
   async remove(path: string): Promise<void> {
     const { dir, name } = await this.#locate(path);
     try {

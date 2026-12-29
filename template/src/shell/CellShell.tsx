@@ -118,7 +118,7 @@ export type CellShellProps = {
     running?: boolean;
     onSend: (text: string, images?: ToolImage[]) => Promise<boolean>;
     /** A message typed while the turn runs: admitted, then sent with the next request. */
-    onSteer: (text: string) => Promise<void>;
+    onSteer: (text: string, images?: ToolImage[]) => Promise<void>;
     /** Admit one picture into the cell; the page owns the transport. */
     onAttach: (file: File, name?: string) => Promise<ToolImage>;
     onStop: () => void;

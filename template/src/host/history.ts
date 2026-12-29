@@ -5,8 +5,28 @@
  * lifecycle) and drops draft reuse, which only matters for a page that reloads
  * mid-turn.
  */
-import type { Item } from "../shell/index.js";
+import type { Item, ToolImage } from "../shell/index.js";
 import type { SessionRecord } from "./session.js";
+import { imageRefOf, imageRefList } from "./attachments.js";
+
+/** A stored image reference, in the shape the shell renders. */
+function imageOf(value: unknown): ToolImage | undefined {
+  const ref = imageRefOf(value);
+  if (ref === undefined) return undefined;
+  return {
+    id: ref.id,
+    mediaType: ref.mediaType,
+    ...(ref.width > 0 ? { width: ref.width } : {}),
+    ...(ref.height > 0 ? { height: ref.height } : {})
+  };
+}
+
+function imageListOf(value: unknown): ToolImage[] | undefined {
+  const refs = imageRefList(value);
+  if (refs === undefined) return undefined;
+  const images = refs.map(imageOf).filter((image): image is ToolImage => image !== undefined);
+  return images.length === 0 ? undefined : images;
+}
 
 const BLOCK_LABELS: Record<string, string> = {
   cell_identity: "细胞身份",
@@ -88,8 +108,10 @@ export function historyItems(records: SessionRecord[]): Item[] {
       }
       case "message/user": {
         const text = typeof data.text === "string" ? data.text : "";
-        if (data.steer === true) items.push({ kind: "user", text, steered: true, seq: record.seq, time });
-        else items.push({ kind: "user", text, time });
+        const images = imageListOf(data.images);
+        const imageField = images === undefined ? {} : { images };
+        if (data.steer === true) items.push({ kind: "user", text, steered: true, seq: record.seq, time, ...imageField });
+        else items.push({ kind: "user", text, time, ...imageField });
         break;
       }
       case "message/assistant": {
@@ -120,7 +142,8 @@ export function historyItems(records: SessionRecord[]): Item[] {
           time
         });
         break;
-      case "tool/result":
+      case "tool/result": {
+        const image = imageOf(data.image);
         items.push({
           kind: "tool",
           phase: "result",
@@ -128,9 +151,12 @@ export function historyItems(records: SessionRecord[]): Item[] {
           ok: data.ok !== false,
           preview: String(data.preview ?? ""),
           ...(typeof data.toolCallId === "string" ? { toolCallId: data.toolCallId } : {}),
+          ...(image === undefined ? {} : { image }),
+          ...(typeof data.sourcePath === "string" ? { sourcePath: data.sourcePath } : {}),
           time
         });
         break;
+      }
       case "usage":
         items.push({
           kind: "usage",

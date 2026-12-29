@@ -129,7 +129,16 @@ function startModel() {
       sse(res, textEvents("完成。"));
       return;
     }
-    const text = typeof last?.content === "string" ? last.content : "";
+    if (Array.isArray(last?.content) && last.content.some((part) => part?.type === "image_url")) {
+      sse(res, textEvents("看到了图片。"));
+      return;
+    }
+    const text =
+      typeof last?.content === "string"
+        ? last.content
+        : Array.isArray(last?.content)
+          ? String(last.content.find((part) => part?.type === "text")?.text ?? "")
+          : "";
     if (text.includes("长任务")) {
       sse(
         res,
@@ -297,7 +306,7 @@ async function main() {
     console.log("1. configure machine files + create cell");
     await waitFor(cdp, "boot", "typeof window.__softlet === 'object'");
     await cdp.evaluate(`(async () => {
-      await window.__softlet.writeMachineFile("models.json", JSON.stringify({ providers: { stub: { name: "stub", baseURL: "http://127.0.0.1:${MODEL_PORT}", apiKeyEnv: "STUB_API_KEY", models: [{ id: "stub" }] } } }, null, 2) + "\\n");
+      await window.__softlet.writeMachineFile("models.json", JSON.stringify({ providers: { stub: { name: "stub", baseURL: "http://127.0.0.1:${MODEL_PORT}", apiKeyEnv: "STUB_API_KEY", models: [{ id: "stub" }, { id: "textonly", inputModalities: ["text"] }] } } }, null, 2) + "\\n");
       await window.__softlet.writeMachineFile("settings.json", JSON.stringify({ defaultProvider: "stub", defaultModel: "stub" }, null, 2) + "\\n");
       await window.__softlet.writeMachineFile("credentials.env", "STUB_API_KEY=test-key\\n");
       await window.__softlet.writeMachineFile("AGENTS.md", "机器级约定：probe-machine-agents\\n");
@@ -499,7 +508,128 @@ async function main() {
       .some((messages) => messages.some((m) => m.role === "tool" && String(m.content).includes("结果未知")));
     assert(sawNote, "the model receives the unknown-result note on resume");
 
-    console.log("9. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
+    console.log("9. image attachments: paste -> admit -> image part -> history bubble");
+    const pngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const pasted = await cdp.evaluate(`(() => {
+      const textarea = document.querySelector(".composer textarea");
+      if (!textarea) return "no textarea";
+      const bytes = Uint8Array.from(atob(${JSON.stringify(pngBase64)}), (c) => c.charCodeAt(0));
+      const file = new File([bytes], "dot.png", { type: "image/png" });
+      const data = new DataTransfer();
+      data.items.add(file);
+      const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+      textarea.dispatchEvent(event);
+      return "ok";
+    })()`);
+    assert(pasted === "ok", "the chat composer has a textarea for pasting");
+    await waitFor(
+      cdp,
+      "pending image preview",
+      `!!document.querySelector(".composer-image img") && document.querySelector(".composer-image img").getAttribute("src").startsWith("data:image/png;base64,")`
+    );
+    await cdp.evaluate(`(() => {
+      const textarea = document.querySelector(".composer textarea");
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+      setter.call(textarea, "看图");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await waitFor(cdp, "composer holds the prompt", `document.querySelector(".composer textarea").value === "看图"`);
+    const beforeImageRequest = modelRequests.length;
+    await cdp.evaluate(`document.querySelector(".composer-actions .send").click()`);
+    await waitFor(
+      cdp,
+      "image answer recorded",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "message/assistant" && r.data.text === "看到了图片。"))()`
+    );
+    await waitFor(cdp, "image turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    const imageRequest = modelRequests.slice(beforeImageRequest).find((messages) =>
+      messages.some(
+        (m) => m.role === "user" && Array.isArray(m.content) && m.content.some((part) => part?.type === "image_url")
+      )
+    );
+    assert(imageRequest !== undefined, "the model request carries an image_url part");
+    const imagePart = imageRequest
+      .find((m) => m.role === "user" && Array.isArray(m.content))
+      .content.find((part) => part.type === "image_url");
+    assert(imagePart.image_url.url.startsWith("data:image/png;base64,"), "the image part is a data URL");
+    const imageRecords = JSON.parse(
+      await cdp.evaluate(`(async () => {
+        const records = await window.__webCell.cell.records();
+        const user = [...records].reverse().find((r) => r.type === "message/user" && Array.isArray(r.data.images));
+        const ref = user?.data.images?.[0];
+        let stored = -1;
+        if (ref) {
+          const root = await navigator.storage.getDirectory();
+          let dir = root;
+          for (const part of ["cells", ${JSON.stringify(cellId)}, "data", "attachments", "v1"]) {
+            dir = await dir.getDirectoryHandle(part);
+          }
+          const handle = await dir.getFileHandle(ref.id.slice("sha256:".length));
+          stored = (await handle.getFile()).size;
+        }
+        return JSON.stringify({
+          id: ref?.id ?? "",
+          mediaType: ref?.mediaType ?? "",
+          bytes: ref?.bytes ?? 0,
+          width: ref?.width ?? 0,
+          height: ref?.height ?? 0,
+          stored
+        });
+      })()`)
+    );
+    assert(/^sha256:[0-9a-f]{64}$/.test(imageRecords.id), "the user record references the image by content");
+    assert(
+      imageRecords.mediaType === "image/png" && imageRecords.width === 1 && imageRecords.height === 1,
+      "the image ref records type and dimensions"
+    );
+    assert(imageRecords.stored === imageRecords.bytes && imageRecords.bytes > 0, "the bytes live under data/attachments/v1");
+    await waitFor(
+      cdp,
+      "user bubble shows the pasted image",
+      `!!document.querySelector(".msg-images img") && document.querySelector(".msg-images img").getAttribute("src").startsWith("data:image/png;base64,")`
+    );
+    const historyImage = await cdp.evaluate(`(async () => {
+      const items = await window.__webCell.cell.history();
+      const user = [...items].reverse().find((item) => item.kind === "user" && Array.isArray(item.images));
+      return !!user && user.images[0].url.startsWith("data:image/png;base64,");
+    })()`);
+    assert(historyImage, "history projects the user images with a data url");
+
+    await cdp.evaluate(`window.__webCell.cell.saveModel({ provider: "stub", baseURL: "http://127.0.0.1:${MODEL_PORT}", model: "textonly", reasoning: "auto", apiKeyEnv: "STUB_API_KEY", inputModalities: ["text"] })`);
+    const beforeTextOnly = modelRequests.length;
+    const beforeTextOnlyRecords = await cdp.evaluate(`(async () => (await window.__webCell.cell.records()).length)()`);
+    await cdp.evaluate(`(async () => {
+      const cell = window.__webCell.cell;
+      const items = await cell.history();
+      const user = [...items].reverse().find((item) => item.kind === "user" && Array.isArray(item.images));
+      await cell.send("只看字", [{ id: user.images[0].id }]);
+      return true;
+    })()`);
+    await waitFor(
+      cdp,
+      "text-only turn recorded",
+      `(async () => (await window.__webCell.cell.records()).length > ${beforeTextOnlyRecords})()`
+    );
+    await waitFor(cdp, "text-only turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    const textOnlyRequest = modelRequests.slice(beforeTextOnly).find((messages) =>
+      messages.some(
+        (m) =>
+          m.role === "user" &&
+          Array.isArray(m.content) &&
+          m.content.some((part) => typeof part?.text === "string" && part.text.includes("图片已省略"))
+      )
+    );
+    assert(textOnlyRequest !== undefined, "a text-only route receives the omitted-image placeholder");
+    assert(
+      !textOnlyRequest.some(
+        (m) => Array.isArray(m.content) && m.content.some((part) => part?.type === "image_url")
+      ),
+      "a text-only route gets no image_url part"
+    );
+    await cdp.evaluate(`window.__webCell.cell.followDefault()`);
+
+    console.log("10. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
     await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
     await waitFor(cdp, "cell view active again", `document.getElementById("cell").hidden === false && !!document.querySelector(".cell-ball")`);
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });

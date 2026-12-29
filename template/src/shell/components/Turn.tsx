@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { imageSource } from "../types.js";
 import {
   backgroundReceiptOf,
   formatElapsed,
@@ -98,11 +99,7 @@ export function TurnView({
                 <img
                   key={"id" in image ? image.id : image.path}
                   className="msg-image"
-                  src={
-                    "id" in image
-                      ? `/api/attachment/${encodeURIComponent(image.id)}`
-                      : `/api/raw?path=${encodeURIComponent(image.path)}`
-                  }
+                  src={imageSource(image)}
                   alt="附带的图片"
                   loading="lazy"
                 />
@@ -417,11 +414,7 @@ function ToolBody({ row }: { row: ToolRow }) {
           <span className="row-label">图片</span>
           <img
             className="row-image"
-            src={
-              "id" in row.image
-                ? `/api/attachment/${encodeURIComponent(row.image.id)}`
-                : `/api/raw?path=${encodeURIComponent(row.image.path)}`
-            }
+            src={imageSource(row.image)}
             alt={row.preview ?? ("id" in row.image ? row.image.mediaType : row.image.path)}
             loading="lazy"
           />

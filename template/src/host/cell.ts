@@ -6,10 +6,11 @@
 import { Vfs } from "./vfs.js";
 import { SessionStore, sessionTitle, type SessionRecord } from "./session.js";
 import { buildSystemPrompt, buildBlocks, renderBlock, blockDigest } from "./prompt.js";
-import { streamChat, errorMessageOf, randomId, type ChatMessage } from "./model.js";
+import { streamChat, errorMessageOf, randomId, type ChatContentPart, type ChatMessage } from "./model.js";
 import { createTools, type ToolDef } from "./tools.js";
 import { applyChanges, appendRunLog } from "./apply.js";
 import { historyItems } from "./history.js";
+import { AttachmentStore, imageRefList, type ImageRef } from "./attachments.js";
 import {
   MACHINE_FILES,
   parseModelProfile,
@@ -20,7 +21,7 @@ import {
   viewConfig
 } from "./config.js";
 import type { CellCtx } from "./ctx.js";
-import type { Catalog, Config, Item, SessionSummary } from "../shell/index.js";
+import type { Catalog, Config, Item, SessionSummary, ToolImage } from "../shell/index.js";
 
 export type CellEvent =
   | { type: "history" }
@@ -36,7 +37,7 @@ export type CellEvent =
       text: string;
       change?: { added: string[]; removed: string[] };
     }
-  | { type: "steer"; seq: number; text: string; time?: number }
+  | { type: "steer"; seq: number; text: string; time?: number; images?: ToolImage[] }
   | { type: "usage"; input?: number; output?: number; total?: number; cacheRead?: number; reasoning?: number; model?: string }
   | { type: "error"; error: string };
 
@@ -49,6 +50,17 @@ const BLOCK_LABELS: Record<string, string> = {
 
 function blockLabel(name: string): string {
   return BLOCK_LABELS[name] ?? name;
+}
+
+/** A route that declares no modalities accepts images; a text-only one gets placeholders. */
+function acceptsImages(profile: { inputModalities?: readonly string[] }): boolean {
+  const modalities = profile.inputModalities;
+  return !Array.isArray(modalities) || modalities.includes("image");
+}
+
+/** Stable wording for a picture the current route does not receive. */
+function omittedImageText(ref: ImageRef): string {
+  return `[图片已省略：当前模型不接收图片（${ref.mediaType}，${ref.width}×${ref.height}）]`;
 }
 
 function lastTurnBoundary(records: SessionRecord[]): { type: "open" | "ended"; record: SessionRecord } | null {
@@ -68,6 +80,7 @@ export class Cell {
   readonly cellId: string;
   readonly vfs: Vfs;
   readonly sessions: SessionStore;
+  readonly attachments: AttachmentStore;
   readonly tools: { tools: ToolDef[]; byName: Map<string, ToolDef>; activeWorkers: Set<() => void> };
   name: string;
   systemPrompt = buildSystemPrompt();
@@ -86,6 +99,7 @@ export class Cell {
     this.name = ctx.name;
     this.vfs = new Vfs(ctx.cellId);
     this.sessions = new SessionStore(this.vfs, ctx.cellId);
+    this.attachments = new AttachmentStore(this.vfs);
     this.tools = createTools({
       vfs: this.vfs,
       apply: () => this.applyNow()
@@ -132,7 +146,60 @@ export class Cell {
   }
 
   async history(): Promise<Item[]> {
-    return historyItems(await this.records());
+    const items = historyItems(await this.records());
+    return this.#withImageUrls(items);
+  }
+
+  /** Admit one picture into the cell's attachment store; returns its durable reference. */
+  async admitAttachment(data: Uint8Array, name?: string): Promise<ImageRef> {
+    return this.attachments.admit(data, name);
+  }
+
+  /** Data URL for drawing an admitted picture in the page; empty when missing. */
+  async attachmentUrl(id: string): Promise<string> {
+    return this.attachments.dataUrl(id);
+  }
+
+  /** The same ToolImages with `url` filled from the attachment store. */
+  async #withUrls(images: ToolImage[]): Promise<ToolImage[]> {
+    const out: ToolImage[] = [];
+    for (const image of images) {
+      if (!("id" in image)) {
+        out.push(image);
+        continue;
+      }
+      const url = await this.attachments.dataUrl(image.id);
+      out.push(url === "" ? image : { ...image, url });
+    }
+    return out;
+  }
+
+  async #withImageUrls(items: Item[]): Promise<Item[]> {
+    const out: Item[] = [];
+    for (const item of items) {
+      if (item.kind === "user" && item.images !== undefined) {
+        out.push({ ...item, images: await this.#withUrls(item.images) });
+      } else if (item.kind === "tool" && item.phase === "result" && item.image !== undefined) {
+        const [image] = await this.#withUrls([item.image]);
+        out.push({ ...item, ...(image === undefined ? {} : { image }) });
+      } else {
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  async #resolveImages(images: { id: unknown }[] | undefined): Promise<ImageRef[]> {
+    const refs: ImageRef[] = [];
+    for (const image of images ?? []) {
+      if (typeof image?.id !== "string") continue;
+      try {
+        if (await this.attachments.has(image.id)) refs.push(await this.attachments.describe(image.id));
+      } catch {
+        // An id the store does not hold never enters the log.
+      }
+    }
+    return refs;
   }
 
   async #resumeIfNeeded(): Promise<void> {
@@ -266,7 +333,28 @@ export class Cell {
     return value;
   }
 
-  async buildMessages(): Promise<ChatMessage[]> {
+  /**
+   * User content on the wire: the plain string when there are no pictures (the
+   * request prefix stays unchanged), OpenAI content parts when there are.
+   */
+  async #userContent(
+    text: string,
+    images: ImageRef[] | undefined,
+    profile: { inputModalities?: readonly string[] }
+  ): Promise<string | ChatContentPart[]> {
+    if (images === undefined || images.length === 0) return text;
+    const parts: ChatContentPart[] = [];
+    if (text !== "") parts.push({ type: "text", text });
+    const vision = acceptsImages(profile);
+    for (const ref of images) {
+      const url = vision ? await this.attachments.dataUrl(ref.id) : "";
+      if (url === "") parts.push({ type: "text", text: omittedImageText(ref) });
+      else parts.push({ type: "image_url", image_url: { url } });
+    }
+    return parts;
+  }
+
+  async buildMessages(profile: { inputModalities?: readonly string[] } = {}): Promise<ChatMessage[]> {
     const records = await this.records();
     const messages: ChatMessage[] = [];
     for (const record of records) {
@@ -275,8 +363,8 @@ export class Cell {
         messages.push({ role: "user", content: String(data.text ?? "") });
       } else if (record.type === "message/user") {
         const text = typeof data.text === "string" ? data.text : "";
-        const content = data.steer === true ? `<softlet:interjection>\n${text}\n</softlet:interjection>` : text;
-        messages.push({ role: "user", content });
+        const wrapped = data.steer === true ? `<softlet:interjection>\n${text}\n</softlet:interjection>` : text;
+        messages.push({ role: "user", content: await this.#userContent(wrapped, imageRefList(data.images), profile) });
       } else if (record.type === "message/notice") {
         if (data.silent === true) continue;
         const text = String(data.text ?? "");
@@ -311,10 +399,11 @@ export class Cell {
     await this.sessions.append(this.sessionId, "session/title", { title });
   }
 
-  async send(text: string): Promise<{ ok: boolean; error?: string }> {
-    if (text.trim() === "") return { ok: false, error: "消息不能为空" };
+  async send(text: string, images?: { id: string }[]): Promise<{ ok: boolean; error?: string }> {
     if (this.running) return { ok: false, error: "当前回合正在运行" };
-    void this.runTurn({ user: true, text });
+    const refs = await this.#resolveImages(images);
+    if (text.trim() === "" && refs.length === 0) return { ok: false, error: "消息不能为空" };
+    void this.runTurn({ user: true, text, images: refs });
     return { ok: true };
   }
 
@@ -324,10 +413,15 @@ export class Cell {
     for (const cancel of [...this.tools.activeWorkers]) cancel();
   }
 
-  async steer(text: string): Promise<{ ok: boolean; error?: string }> {
+  async steer(text: string, images?: { id: string }[]): Promise<{ ok: boolean; error?: string }> {
     if (!this.running) return { ok: false, error: "没有运行中的回合" };
-    if (text.trim() === "") return { ok: false, error: "消息不能为空" };
-    const record = await this.sessions.append(this.sessionId, "message/user", { text, steer: true });
+    const refs = await this.#resolveImages(images);
+    if (text.trim() === "" && refs.length === 0) return { ok: false, error: "消息不能为空" };
+    const record = await this.sessions.append(this.sessionId, "message/user", {
+      text,
+      steer: true,
+      ...(refs.length === 0 ? {} : { images: refs })
+    });
     this.#pendingSteer.push(record);
     return { ok: true };
   }
@@ -372,7 +466,14 @@ export class Cell {
     }
   }
 
-  async runTurn(options: { user?: boolean; text?: string; resume?: boolean; turnId?: string; reason?: string }): Promise<void> {
+  async runTurn(options: {
+    user?: boolean;
+    text?: string;
+    images?: ImageRef[];
+    resume?: boolean;
+    turnId?: string;
+    reason?: string;
+  }): Promise<void> {
     if (this.running || this.disposed) return;
     this.running = true;
     this.#abort = new AbortController();
@@ -381,9 +482,10 @@ export class Cell {
     if (!turnId) {
       turnId = randomId("turn");
       const text = typeof options.text === "string" ? options.text : "";
-      await this.sessions.append(this.sessionId, "turn/start", { turnId, text });
-      await this.sessions.append(this.sessionId, "message/user", { text });
-      await this.sessions.append(this.sessionId, "turn/user", { text });
+      const imageFields = Array.isArray(options.images) && options.images.length > 0 ? { images: options.images } : {};
+      await this.sessions.append(this.sessionId, "turn/start", { turnId, text, ...imageFields });
+      await this.sessions.append(this.sessionId, "message/user", { text, ...imageFields });
+      await this.sessions.append(this.sessionId, "turn/user", { text, ...imageFields });
       await this.#ensureSessionTitle(text);
     }
     this.#turnId = turnId;
@@ -403,11 +505,19 @@ export class Cell {
         const steerSeqs = this.#pendingSteer.map((record) => record.seq);
         const steered = this.#pendingSteer;
         this.#pendingSteer = [];
-        const messages = await this.buildMessages();
+        const messages = await this.buildMessages(profile);
         await this.sessions.append(this.sessionId, "turn/request", { turnId, seqs: steerSeqs });
         for (const record of steered) {
           const text = typeof record.data.text === "string" ? record.data.text : "";
-          this.emit({ type: "steer", seq: record.seq, text, time: record.time });
+          const refs = imageRefList(record.data.images);
+          const images = refs === undefined ? undefined : await this.#withUrls(refs);
+          this.emit({
+            type: "steer",
+            seq: record.seq,
+            text,
+            time: record.time,
+            ...(images === undefined || images.length === 0 ? {} : { images })
+          });
         }
 
         const result = await streamChat({
