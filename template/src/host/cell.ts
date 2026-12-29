@@ -10,7 +10,15 @@ import { streamChat, errorMessageOf, randomId, type ChatMessage } from "./model.
 import { createTools, type ToolDef } from "./tools.js";
 import { applyChanges, appendRunLog } from "./apply.js";
 import { historyItems } from "./history.js";
-import { resolveProfile } from "./config.js";
+import {
+  MACHINE_FILES,
+  parseModelProfile,
+  patchCellConfig,
+  readCatalog,
+  readSettings,
+  viewCatalog,
+  viewConfig
+} from "./config.js";
 import type { CellCtx } from "./ctx.js";
 import type { Catalog, Config, Item, SessionSummary } from "../shell/index.js";
 
@@ -64,7 +72,6 @@ export class Cell {
   sessionId = "";
   running = false;
   disposed = false;
-  maxFailures: number | "off" = 4;
   #listeners = new Set<(event: CellEvent) => void>();
   #abort: AbortController | undefined;
   #turnId: string | undefined;
@@ -104,12 +111,6 @@ export class Cell {
       if (typeof identity.name === "string" && identity.name !== "") this.name = identity.name;
     } catch {
       // agent.json is optional at runtime; the site's name stands in
-    }
-    try {
-      const cfg = JSON.parse(await this.vfs.readText("data/config.json")) as { maxFailures?: unknown };
-      if (typeof cfg.maxFailures === "number" || cfg.maxFailures === "off") this.maxFailures = cfg.maxFailures;
-    } catch {
-      // defaults stand
     }
     this.sessionId = (await this.sessions.current()) ?? (await this.sessions.create());
     await this.#ensurePrompt();
@@ -190,62 +191,62 @@ export class Cell {
     }
   }
 
-  #machine() {
-    return this.ctx.readMachineConfig();
+  async getConfig(): Promise<Config> {
+    const view = await viewConfig(this.vfs, { id: this.cellId, name: this.name });
+    return view.config;
   }
 
-  getConfig(): Config {
-    const machine = this.#machine();
-    const profile = resolveProfile(machine);
-    return {
-      id: this.cellId,
-      name: this.name,
-      profile,
-      modelSource: "machine",
-      key: {
-        status: machine.apiKey ? "configured" : "missing",
-        source: machine.apiKey ? "file" : "none",
-        name: "apiKey",
-        ...(machine.apiKey ? {} : { message: "还没有填写模型 API Key（在主页的模型配置里填）" })
-      },
-      defaults: { provider: profile.provider, model: profile.model },
-      maxFailures: this.maxFailures,
-      ...(profile.contextWindow === undefined ? {} : { contextWindow: profile.contextWindow })
-    };
+  async getCatalog(): Promise<Catalog> {
+    return viewCatalog(this.vfs);
   }
 
-  getCatalog(): Catalog {
-    const config = this.getConfig();
-    return {
-      providers: [
-        {
-          id: config.profile.provider,
-          name: "浏览器直连",
-          baseURL: config.profile.baseURL,
-          apiKeyEnv: "apiKey",
-          key: { status: config.key.status, source: config.key.source, name: config.key.name },
-          models: [{ id: config.profile.model, name: config.profile.model }]
-        }
-      ],
-      default: { provider: config.profile.provider, model: config.profile.model }
-    };
+  /** Pin this cell to a complete profile (written to `config.json`). */
+  async saveModel(profile: { provider: string; baseURL: string; model: string; reasoning?: "auto" | "on" | "off"; [key: string]: unknown }): Promise<void> {
+    const parsed = parseModelProfile(profile);
+    if (!parsed.ok) throw new Error(`model 无效：${parsed.errors.join("；")}`);
+    await patchCellConfig(this.vfs, (current) => ({ ...current, model: parsed.profile }));
   }
 
-  saveModel(profile: { baseURL: string; model: string }): void {
-    const machine = this.#machine();
-    this.ctx.saveMachineConfig({ ...machine, baseURL: profile.baseURL, model: profile.model });
+  /** Drop the pin so this cell follows the machine default again. */
+  async followDefault(): Promise<{ profile: Config["profile"]; modelSource: Config["modelSource"] }> {
+    await patchCellConfig(this.vfs, (current) => {
+      const next = { ...current };
+      delete next.model;
+      return next;
+    });
+    const config = await this.getConfig();
+    return { profile: config.profile, modelSource: config.modelSource };
+  }
+
+  /** Write the machine default (`config/settings.json`); the choice must exist in models.json. */
+  async saveDefaults(defaults: { provider: string; model: string; thinkingLevel?: string }): Promise<void> {
+    const catalog = await readCatalog(this.vfs);
+    const provider = catalog.providers.find((entry) => entry.id === defaults.provider);
+    if (provider === undefined) throw new Error(`models.json 里没有 provider ${defaults.provider}`);
+    if (!provider.models.some((entry) => entry.id === defaults.model)) {
+      throw new Error(`provider ${provider.id} 里没有 model ${defaults.model}`);
+    }
+    const existing = await readSettings(this.vfs);
+    if (existing.error !== undefined && existing.settings === undefined) {
+      const raw = await this.vfs.readText(MACHINE_FILES.settings).catch(() => "");
+      if (raw.trim() !== "") throw new Error(existing.error);
+    }
+    let current: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(await this.vfs.readText(MACHINE_FILES.settings)) as unknown;
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) current = parsed as Record<string, unknown>;
+    } catch {
+      current = {};
+    }
+    current.defaultProvider = defaults.provider;
+    current.defaultModel = defaults.model;
+    if (defaults.thinkingLevel === undefined) delete current.defaultThinkingLevel;
+    else current.defaultThinkingLevel = defaults.thinkingLevel;
+    await this.vfs.writeText(MACHINE_FILES.settings, `${JSON.stringify(current, null, 2)}\n`);
   }
 
   async saveMaxFailures(value: number | "off"): Promise<number | "off"> {
-    this.maxFailures = value;
-    let cfg: Record<string, unknown> = {};
-    try {
-      cfg = JSON.parse(await this.vfs.readText("data/config.json")) as Record<string, unknown>;
-    } catch {
-      cfg = {};
-    }
-    cfg.maxFailures = value;
-    await this.vfs.writeText("data/config.json", `${JSON.stringify(cfg, null, 2)}\n`);
+    await patchCellConfig(this.vfs, (current) => ({ ...current, maxFailures: value }));
     return value;
   }
 
@@ -373,12 +374,14 @@ export class Cell {
     this.emit({ type: "history" });
 
     try {
-      const machine = this.#machine();
-      const profile = resolveProfile(machine);
-      if (!machine.apiKey) throw new Error("还没有填写模型 API Key（在主页的模型配置里填）");
-
       for (;;) {
         if (this.disposed) break;
+        const view = await viewConfig(this.vfs, { id: this.cellId, name: this.name });
+        if (view.config.error !== undefined) throw new Error(view.config.error);
+        if (view.credential.status !== "configured" || view.credential.value === undefined) {
+          throw new Error(view.credential.message ?? "缺少模型密钥");
+        }
+        const profile = view.profile;
         await this.ensureContext();
         const steerSeqs = this.#pendingSteer.map((record) => record.seq);
         const steered = this.#pendingSteer;
@@ -392,7 +395,7 @@ export class Cell {
 
         const result = await streamChat({
           profile,
-          apiKey: machine.apiKey,
+          apiKey: view.credential.value,
           sessionId: this.sessionId,
           system: this.systemPrompt,
           messages,

@@ -8,7 +8,7 @@
 - `site/` 不导入任何 cell 代码；`template/` 里的细胞源码由浏览器内的 esbuild-wasm 构建，不依赖本仓库的构建。
 - 改 `template/src/shell/` 时保持与参考实现一致的边界：shell 只能导入 react / react-dom / react-markdown / remark-gfm 与 shell 内部；`shell.css` 只消费 `src/ui/tokens.css` 的变量。`apply` 的边界检查与 `pnpm test` 都锁这条。
 - 细胞工具面是 `read` / `write` / `edit` / `list` / `js` / `apply`；`write` / `edit` / `list` 只是 `js` 注入函数的快捷方式，实现只有 `template/src/host/vfs.ts` 一份。
-- 模型密钥只存在于浏览器 `localStorage`（站点主页），不进任何 tracked 文件或细胞目录。
+- 机器配置在 OPFS `config/`（`AGENTS.md` / `models.json` / `settings.json` / `credentials.env`），由主页编辑；密钥只存在于 `config/credentials.env`，不进任何 tracked 文件或细胞目录。细胞级配置是 `cells/<id>/config.json`（可选 `model` pin 与 `maxFailures`），不随导出包走。
 - 跟踪文件里不写本机绝对路径、主机名、密钥。
 - 文档只写当前状态；决策与代价放 `docs/adr/`。
 

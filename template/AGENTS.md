@@ -9,7 +9,7 @@
 - 页面（`src/stage/`）与面板（`src/shell/`）、宿主（`src/host/`）的依赖方向由 `apply` 的边界检查锁定：stage 只能导入 react/react-dom 与 stage 内部；shell 只能导入 react、react-dom、react-markdown、remark-gfm 与 shell 内部；样式只消费 `src/ui/tokens.css` 的变量。
 - 改完 `src/` 后调用 `apply`：它做边界检查、构建、写一代快照，并在当前回合结束后热替换页面。构建失败时旧代码继续服务，错误回到下一轮上下文。
 - 没有 shell：执行代码用 `js` 工具（Web Worker 里的 JS，注入 `read/write/edit/list/log`，无硬超时，用户可手动停止）。`write` / `edit` / `list` 工具只是 `js` 的快捷方式，同一套宿主函数。
-- 模型配置与密钥在浏览器本地（主页的模型配置），不在细胞目录里；不要把密钥写进任何文件。
+- 机器配置在 OPFS 的 `config/`（`AGENTS.md`、`models.json`、`settings.json`、`credentials.env`），由主页「机器配置」编辑；本细胞的本地配置是 `config.json`（可选的完整 `model` pin 与 `maxFailures`）。密钥只在 `config/credentials.env`，不要把密钥写进细胞源码或 docs。
 - 长任务（`js` 不传 timeout）不跨页面刷新存活：把中间状态写进文件。
 
 ## 目录

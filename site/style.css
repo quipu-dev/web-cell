@@ -303,3 +303,39 @@ section h2 {
     min-height: 220px;
   }
 }
+
+.tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tabs button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.tabs button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+#machine-file textarea {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  font: 12px/1.5 ui-monospace, monospace;
+  white-space: pre;
+}
+
+#machine-file .actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 720px) {
+  #machine-file textarea {
+    min-height: 180px;
+  }
+}

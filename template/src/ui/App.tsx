@@ -53,8 +53,8 @@ function eventToChat(event: CellEvent): Parameters<typeof applyChatEvent>[1] | u
 
 export function App(props: { ctx: CellCtx; cell: Cell }) {
   const { ctx, cell } = props;
-  const [config, setConfig] = useState<Config | undefined>(() => cell.getConfig());
-  const [catalog, setCatalog] = useState<Catalog | undefined>(() => cell.getCatalog());
+  const [config, setConfig] = useState<Config | undefined>(undefined);
+  const [catalog, setCatalog] = useState<Catalog | undefined>(undefined);
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [current, setCurrent] = useState(cell.sessionId);
@@ -65,8 +65,10 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
   const alive = useRef(true);
 
   const refreshConfig = useCallback(async () => {
-    setConfig(cell.getConfig());
-    setCatalog(cell.getCatalog());
+    const [nextConfig, nextCatalog] = await Promise.all([cell.getConfig(), cell.getCatalog()]);
+    if (!alive.current) return;
+    setConfig(nextConfig);
+    setCatalog(nextCatalog);
   }, [cell]);
 
   const refreshSessions = useCallback(async () => {
@@ -102,11 +104,12 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
     });
     void reloadHistory();
     void refreshSessions();
+    void refreshConfig();
     return () => {
       alive.current = false;
       unsubscribe();
     };
-  }, [cell, reloadHistory, refreshSessions]);
+  }, [cell, reloadHistory, refreshSessions, refreshConfig]);
 
   const send = async (text: string, _images?: ToolImage[]): Promise<boolean> => {
     setError(undefined);
@@ -151,14 +154,21 @@ export function App(props: { ctx: CellCtx; cell: Cell }) {
   };
 
   const saveModel = async (profile: ModelProfile): Promise<ModelProfile> => {
-    cell.saveModel({ baseURL: profile.baseURL, model: profile.model });
+    await cell.saveModel(profile);
     await refreshConfig();
-    return cell.getConfig().profile;
+    return (await cell.getConfig()).profile;
   };
-  const followDefault = async (): Promise<ModelProfile> => cell.getConfig().profile;
+  const followDefault = async (): Promise<ModelProfile> => {
+    const result = await cell.followDefault();
+    await refreshConfig();
+    return result.profile;
+  };
   const saveDefaults = async (defaults: Defaults): Promise<void> => {
-    const profile = cell.getConfig().profile;
-    cell.saveModel({ baseURL: profile.baseURL, model: defaults.model });
+    await cell.saveDefaults({
+      provider: defaults.provider,
+      model: defaults.model,
+      ...(defaults.thinkingLevel === undefined ? {} : { thinkingLevel: defaults.thinkingLevel })
+    });
     await refreshConfig();
   };
   const savePort = async (_port: number): Promise<number> => {

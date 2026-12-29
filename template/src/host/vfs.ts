@@ -43,10 +43,13 @@ export class Vfs {
     return this.#root;
   }
 
-  /** Cell-relative path → OPFS-root path. `cells/...` is taken as absolute. */
+  /**
+   * Cell-relative path → OPFS-root path. `cells/...` (another cell or this one)
+   * and `config/...` (machine config) are taken as absolute.
+   */
   partsOf(path: string): string[] {
     const parts = splitPath(path);
-    if (parts[0] === "cells") return parts;
+    if (parts[0] === "cells" || parts[0] === "config") return parts;
     return ["cells", this.cellId, ...parts];
   }
 

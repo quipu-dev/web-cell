@@ -282,15 +282,48 @@ async function main() {
     await cdp.send("Runtime.enable");
     await cdp.send("Page.enable");
 
-    console.log("1. configure model + create cell");
+    console.log("1. configure machine files + create cell");
     await waitFor(cdp, "boot", "typeof window.__softlet === 'object'");
-    await cdp.evaluate(
-      `localStorage.setItem("webcell.machine", JSON.stringify({ baseURL: "http://127.0.0.1:${MODEL_PORT}", model: "stub", apiKey: "test-key" })); true`
-    );
+    await cdp.evaluate(`(async () => {
+      await window.__softlet.writeMachineFile("models.json", JSON.stringify({ providers: { stub: { name: "stub", baseURL: "http://127.0.0.1:${MODEL_PORT}", apiKeyEnv: "STUB_API_KEY", models: [{ id: "stub" }] } } }, null, 2) + "\\n");
+      await window.__softlet.writeMachineFile("settings.json", JSON.stringify({ defaultProvider: "stub", defaultModel: "stub" }, null, 2) + "\\n");
+      await window.__softlet.writeMachineFile("credentials.env", "STUB_API_KEY=test-key\\n");
+      await window.__softlet.writeMachineFile("AGENTS.md", "机器级约定：probe-machine-agents\\n");
+      return true;
+    })()`);
     await cdp.evaluate(`window.__softlet.createCell("probe")`);
     await waitFor(cdp, "cell mounted", "!!window.__webCell && !!document.querySelector('.stage')");
     const cellId = await cdp.evaluate("location.hash.split('/').pop()");
     console.log(`  cell id: ${cellId}`);
+    const resolved = JSON.parse(
+      await cdp.evaluate(`window.__webCell.cell.getConfig().then((c) => JSON.stringify({ model: c.profile.model, source: c.modelSource, key: c.key.status, error: c.error ?? "" }))`)
+    );
+    assert(resolved.model === "stub" && resolved.source === "machine", "machine default selects the stub profile");
+    assert(resolved.key === "configured", "credential comes from config/credentials.env");
+    const machineAgents = await cdp.evaluate(
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "message/context" && r.data.block === "project_instructions" && String(r.data.text).includes("probe-machine-agents") && String(r.data.text).includes("<softlet:machine")))()`
+    );
+    assert(machineAgents, "machine AGENTS.md is in the project_instructions block");
+    const pinned = await cdp.evaluate(`(async () => {
+      const cell = window.__webCell.cell;
+      await cell.saveModel({ provider: "stub", baseURL: "http://127.0.0.1:${MODEL_PORT}", model: "stub", reasoning: "auto", apiKeyEnv: "STUB_API_KEY" });
+      const a = await cell.getConfig();
+      const back = await cell.followDefault();
+      return JSON.stringify({ pinned: a.modelSource, followed: back.modelSource });
+    })()`);
+    const pinState = JSON.parse(pinned);
+    assert(pinState.pinned === "cell", "cell config.json model pin wins");
+    assert(pinState.followed === "machine", "followDefault drops the pin and returns to the machine default");
+    const failClosed = await cdp.evaluate(`(async () => {
+      const cell = window.__webCell.cell;
+      await window.__softlet.writeMachineFile("settings.json", JSON.stringify({ defaultProvider: "nope", defaultModel: "x" }) + "\\n");
+      const bad = await cell.getConfig();
+      await window.__softlet.writeMachineFile("settings.json", JSON.stringify({ defaultProvider: "stub", defaultModel: "stub" }) + "\\n");
+      const good = await cell.getConfig();
+      return JSON.stringify({ badError: bad.error ?? "", goodError: good.error ?? "" });
+    })()`);
+    const closed = JSON.parse(failClosed);
+    assert(closed.badError !== "" && closed.goodError === "", "invalid settings.json fails closed instead of falling back");
 
     console.log("2. turn 1: write stage + apply -> stage re-renders");
     await cdp.evaluate(`window.__webCell.cell.send("把页面改成 hello")`);
@@ -352,13 +385,32 @@ async function main() {
     const reloaded = await cdp.evaluate(`(async () => (await window.__webCell.cell.history()).some(item => item.kind === "user" && item.text === "把页面改成 hello"))()`);
     assert(reloaded, "session history survived the reload");
 
-    console.log("6. homepage lists the cell and the file tree renders");
+    console.log("6. homepage lists the cell, edits machine config and renders the file tree");
     await cdp.evaluate(`location.hash = "#/"`);
     await waitFor(cdp, "home rendered", `!!document.querySelector("#cell-list .cell-card")`);
     await waitFor(cdp, "file tree rendered", `!!document.querySelector("#file-tree .node")`);
     const home = await cdp.evaluate(`document.querySelector("#cell-list").textContent + " | " + document.querySelector("#file-tree").textContent`);
     assert(home.includes("probe"), "home lists the cell");
     assert(home.includes(cellId), "file browser shows the OPFS tree");
+    await cdp.evaluate(`document.getElementById("toggle-machine").click()`);
+    await waitFor(
+      cdp,
+      "machine tabs shown",
+      `!document.getElementById("machine-section").hidden && [...document.querySelectorAll("#machine-tabs button")].some((b) => b.dataset.tab === "AGENTS.md")`
+    );
+    await cdp.evaluate(`[...document.querySelectorAll("#machine-tabs button")].find((b) => b.dataset.tab === "AGENTS.md").click()`);
+    await waitFor(cdp, "AGENTS.md loaded in editor", `document.getElementById("machine-file-editor").value.includes("probe-machine-agents")`);
+    await cdp.evaluate(`(() => {
+      const editor = document.getElementById("machine-file-editor");
+      editor.value = editor.value + "\\n第二行约定\\n";
+      document.getElementById("machine-file-save").click();
+    })()`);
+    await waitFor(
+      cdp,
+      "machine AGENTS.md saved",
+      `window.__softlet.readMachineFile("AGENTS.md").then((t) => t.includes("第二行约定"))`
+    );
+    assert(true, "homepage edits machine config files");
 
     console.log("7. a half-written cell is hidden and cleaned up");
     await cdp.evaluate(`(async () => {

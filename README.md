@@ -36,7 +36,8 @@ pnpm deploy         # 构建并用 wrangler 直传 Cloudflare Pages
 
 - **闭包**：`cells/<id>/`（`src/`、`vendor/`、`docs/`、`catalog/`、`AGENTS.md`、`agent.json`、`deps.json`）。
 - **记忆**：`data/`（`sessions/<id>/session.jsonl`、`run.log`、`config.json`）；`generations/<n>/` 是源码快照（保留 3 代）。
-- **模型配置**：baseURL / model / API Key 存在浏览器 `localStorage`，不进细胞目录、不随导出包走。
+- **机器配置**：OPFS `config/` 下的 `AGENTS.md`、`models.json`、`settings.json`、`credentials.env`，对标参考实现的 `~/.config/softlet`；主页「机器配置」提供快速设置与逐文件编辑。密钥只在 `credentials.env`，不进细胞目录、不随导出包走。
+- **细胞配置**：`cells/<id>/config.json` 放可选的完整 `model` pin 与 `maxFailures`；没有 pin 就跟随机器默认。
 - **构建**：站点启动层用 esbuild-wasm 在 Worker 里把 `src/ui/main.tsx` 打成 ESM bundle；`vendor/` 里的 react / react-dom / react-markdown / remark-gfm 预打包文件作为 external，跨代共用同一个 React 实例。
 - **采纳**：`apply` 做边界检查（stage/shell 导入方向、shell.css 只消费 tokens）+ 构建 + 快照，成功后在当前回合结束时由启动层导入新 bundle、换掉页面；失败保留旧代码、错误回到模型上下文。
 - **工具**：`read` / `write` / `edit` / `list` / `js` / `apply`。`js` 在 Web Worker 里执行，注入同一套 `read/write/edit/list/log`；没有硬超时（模型可传 `timeout`，用户可停止回合）。

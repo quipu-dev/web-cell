@@ -16,16 +16,34 @@ export async function renderHome(container, actions) {
       <button id="new-cell" type="button">新建 cell</button>
       <button id="import-cell" type="button">导入</button>
       <input id="import-file" type="file" accept=".json,application/json" hidden>
-      <button id="toggle-machine" type="button">模型配置</button>
+      <button id="toggle-machine" type="button">机器配置</button>
     </div>
     <section id="machine-section" hidden>
-      <h2>模型配置（这台浏览器）</h2>
+      <h2>机器配置（这台浏览器，OPFS 的 config/）</h2>
       <div class="panel">
-        <label>Base URL <input id="machine-base-url" type="text" placeholder="https://api.deepseek.com"></label>
-        <label>模型 <input id="machine-model" type="text" placeholder="deepseek-flash"></label>
-        <label>API Key <input id="machine-key" type="password" placeholder="sk-..."></label>
-        <div><button id="save-machine" type="button">保存</button> <span id="machine-note" class="empty"></span></div>
-        <div class="empty">密钥只存在这台浏览器的本地存储里，不进细胞目录、不随导出包走。</div>
+        <div class="tabs" id="machine-tabs">
+          <button data-tab="quick" type="button">快速设置</button>
+          <button data-tab="AGENTS.md" type="button">AGENTS.md</button>
+          <button data-tab="models.json" type="button">models.json</button>
+          <button data-tab="settings.json" type="button">settings.json</button>
+          <button data-tab="credentials.env" type="button">credentials.env</button>
+        </div>
+        <div id="machine-quick">
+          <label>Base URL <input id="machine-base-url" type="text" placeholder="https://api.deepseek.com"></label>
+          <label>模型 <input id="machine-model" type="text" placeholder="deepseek-flash"></label>
+          <label>API Key <input id="machine-key" type="password" placeholder="sk-..."></label>
+          <div><button id="save-machine" type="button">保存</button> <span id="machine-note" class="empty"></span></div>
+          <div class="empty">快速设置会写入 config/models.json 的 default provider、config/settings.json 的默认选择，以及 config/credentials.env 里对应的密钥。需要多个 provider 或更多字段时，直接编辑上面几个文件。</div>
+        </div>
+        <div id="machine-file" hidden>
+          <div class="path" id="machine-file-path"></div>
+          <textarea id="machine-file-editor" spellcheck="false"></textarea>
+          <div class="actions">
+            <button id="machine-file-save" type="button">保存</button>
+            <span id="machine-file-note" class="empty"></span>
+          </div>
+          <div class="empty" id="machine-file-hint"></div>
+        </div>
       </div>
     </section>
     <div id="home-status" class="status" role="status" hidden></div>
@@ -58,25 +76,129 @@ export async function renderHome(container, actions) {
   const $ = (sel) => container.querySelector(sel);
 
   // ---------- machine config ----------
-  const machine = actions.getMachine();
-  $("#machine-base-url").value = machine.baseURL;
-  $("#machine-model").value = machine.model;
-  $("#machine-key").value = machine.apiKey;
-  $("#toggle-machine").addEventListener("click", () => {
+  const MACHINE_DEFAULTS = {
+    "AGENTS.md": "# 机器级约定\n\n这里的约定会进入每个 cell 的 project_instructions 块（机器级在前）。\n",
+    "models.json": `${JSON.stringify(
+      {
+        providers: {
+          official: {
+            name: "DeepSeek 官方",
+            baseURL: "https://api.deepseek.com",
+            apiKeyEnv: "DEEPSEEK_API_KEY",
+            models: [{ id: "deepseek-flash", reasoning: true }, { id: "deepseek-chat" }]
+          }
+        }
+      },
+      null,
+      2
+    )}\n`,
+    "settings.json": `${JSON.stringify({ defaultProvider: "official", defaultModel: "deepseek-flash" }, null, 2)}\n`,
+    "credentials.env": "DEEPSEEK_API_KEY=\n"
+  };
+  const MACHINE_HINTS = {
+    "AGENTS.md": "机器级约定：进入每个 cell 的 project_instructions 块，排在细胞自己的 AGENTS.md 之前。",
+    "models.json": "服务目录：providers.<id> 的 baseURL、apiKeyEnv、可选 sessionHeader 和 models 元数据；不含密钥。",
+    "settings.json": "机器默认：defaultProvider / defaultModel / 可选 defaultThinkingLevel（auto/off/low/medium/high/max）。选不到时聊天会禁用并报错，不回落官方端点。",
+    "credentials.env": "密钥：每行 NAME=value，供 models.json 的 apiKeyEnv 引用。不进细胞目录、不随导出包走。"
+  };
+
+  let machineTab = "quick";
+  let machineFileCache = new Map();
+
+  const machineNote = (text) => {
+    const note = $("#machine-note");
+    if (note === null) return;
+    note.textContent = text;
+    setTimeout(() => {
+      if (note.textContent === text) note.textContent = "";
+    }, 2000);
+  };
+  const machineFileNote = (text) => {
+    const note = $("#machine-file-note");
+    if (note === null) return;
+    note.textContent = text;
+    setTimeout(() => {
+      if (note.textContent === text) note.textContent = "";
+    }, 2000);
+  };
+
+  async function loadQuickMachine() {
+    const machine = await actions.readQuickMachine();
+    $("#machine-base-url").value = machine.baseURL;
+    $("#machine-model").value = machine.model;
+    $("#machine-key").value = machine.apiKey;
+  }
+
+  async function showMachineTab(tab) {
+    machineTab = tab;
+    for (const button of container.querySelectorAll("#machine-tabs button")) {
+      button.classList.toggle("active", button.dataset.tab === tab);
+    }
+    const quick = $("#machine-quick");
+    const fileBox = $("#machine-file");
+    if (tab === "quick") {
+      quick.hidden = false;
+      fileBox.hidden = true;
+      await loadQuickMachine();
+      return;
+    }
+    quick.hidden = true;
+    fileBox.hidden = false;
+    $("#machine-file-path").textContent = `config/${tab}`;
+    $("#machine-file-hint").textContent = MACHINE_HINTS[tab] ?? "";
+    let text = machineFileCache.get(tab);
+    if (text === undefined) {
+      text = await actions.readMachineFile(tab);
+      if (text === undefined) {
+        text = MACHINE_DEFAULTS[tab] ?? "";
+        machineFileNote("文件还不存在，保存后创建");
+      }
+      machineFileCache.set(tab, text);
+    }
+    $("#machine-file-editor").value = text;
+  }
+
+  $("#toggle-machine").addEventListener("click", async () => {
     const section = $("#machine-section");
     section.hidden = !section.hidden;
+    if (!section.hidden) await showMachineTab(machineTab);
   });
-  $("#save-machine").addEventListener("click", () => {
-    actions.setMachine({
-      baseURL: $("#machine-base-url").value.trim() || "https://api.deepseek.com",
-      model: $("#machine-model").value.trim() || "deepseek-flash",
-      apiKey: $("#machine-key").value.trim()
-    });
-    $("#machine-note").textContent = "已保存";
-    setTimeout(() => {
-      const note = container.querySelector("#machine-note");
-      if (note) note.textContent = "";
-    }, 1500);
+  for (const button of container.querySelectorAll("#machine-tabs button")) {
+    button.addEventListener("click", () => void showMachineTab(button.dataset.tab));
+  }
+  $("#save-machine").addEventListener("click", async () => {
+    try {
+      await actions.saveQuickMachine({
+        baseURL: $("#machine-base-url").value.trim() || "https://api.deepseek.com",
+        model: $("#machine-model").value.trim() || "deepseek-flash",
+        apiKey: $("#machine-key").value.trim()
+      });
+      machineFileCache = new Map();
+      machineNote("已保存");
+    } catch (error) {
+      machineNote(`保存失败：${error.message}`);
+    }
+  });
+  $("#machine-file-save").addEventListener("click", async () => {
+    const tab = machineTab;
+    if (tab === "quick") return;
+    const text = $("#machine-file-editor").value;
+    if (tab.endsWith(".json")) {
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("顶层必须是 JSON 对象");
+      } catch (error) {
+        machineFileNote(`不是合法 JSON：${error.message}`);
+        return;
+      }
+    }
+    try {
+      await actions.writeMachineFile(tab, text);
+      machineFileCache.set(tab, text);
+      machineFileNote("已保存");
+    } catch (error) {
+      machineFileNote(`保存失败：${error.message}`);
+    }
   });
 
   // ---------- cells ----------
@@ -224,7 +346,7 @@ export async function renderHome(container, actions) {
     }
     for (const entry of entries) {
       const row = document.createElement("div");
-      const full = `${path}/${entry.name}`;
+      const full = path === "" ? entry.name : `${path}/${entry.name}`;
       row.className = `node ${entry.kind === "dir" ? "dir" : "file"}`;
       row.style.paddingLeft = `${4 + depth * 12}px`;
       row.dataset.path = full;
@@ -253,7 +375,7 @@ export async function renderHome(container, actions) {
 
   async function renderTree() {
     treeEl.innerHTML = "";
-    await addDir("cells", treeEl, 0);
+    await addDir("", treeEl, 0);
   }
 
   $("#file-save").addEventListener("click", async () => {

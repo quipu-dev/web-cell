@@ -7,8 +7,8 @@
 import * as opfs from "./opfs.js";
 import { renderHome } from "./home.js";
 
-const MACHINE_KEY = "webcell.machine";
-const DEFAULT_MACHINE = { baseURL: "https://api.deepseek.com", model: "deepseek-flash", apiKey: "" };
+const OFFICIAL_URL = "https://api.deepseek.com";
+const MACHINE_FILES = ["AGENTS.md", "models.json", "settings.json", "credentials.env"];
 
 const VENDOR_ORDER = [
   "react.js",
@@ -32,18 +32,121 @@ const cellRoot = document.getElementById("cell-root");
 const cellError = document.getElementById("cell-error");
 const cellStyle = document.getElementById("cell-style");
 
-function getMachine() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(MACHINE_KEY) ?? "null");
-    if (raw !== null && typeof raw === "object") return { ...DEFAULT_MACHINE, ...raw };
-  } catch {
-    // fall through to defaults
+function parseCredentials(raw) {
+  const map = new Map();
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    const index = trimmed.indexOf("=");
+    if (index <= 0) continue;
+    map.set(trimmed.slice(0, index).trim(), trimmed.slice(index + 1).trim());
   }
-  return { ...DEFAULT_MACHINE };
+  return map;
 }
 
-function setMachine(config) {
-  localStorage.setItem(MACHINE_KEY, JSON.stringify(config));
+function setCredential(raw, name, value) {
+  const lines = raw === "" ? [] : raw.replace(/\n$/, "").split("\n");
+  let found = false;
+  const next = lines.map((line) => {
+    const trimmed = line.trim();
+    const index = trimmed.indexOf("=");
+    if (trimmed.startsWith("#") || index <= 0) return line;
+    if (trimmed.slice(0, index).trim() !== name) return line;
+    found = true;
+    return `${name}=${value}`;
+  });
+  if (!found) next.push(`${name}=${value}`);
+  return `${next.join("\n")}\n`;
+}
+
+async function readMachineFile(name) {
+  try {
+    return await opfs.readText(`config/${name}`);
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeMachineFile(name, text) {
+  await opfs.writeText(`config/${name}`, text);
+}
+
+async function readJsonMachine(name) {
+  try {
+    const parsed = JSON.parse((await readMachineFile(name)) ?? "{}");
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {
+    // fall through
+  }
+  return {};
+}
+
+async function readQuickMachine() {
+  const models = await readJsonMachine("models.json");
+  const settings = await readJsonMachine("settings.json");
+  const credentials = parseCredentials((await readMachineFile("credentials.env")) ?? "");
+  const providerId = typeof settings.defaultProvider === "string" ? settings.defaultProvider : "default";
+  const providers = models.providers !== null && typeof models.providers === "object" ? models.providers : {};
+  const provider = providers[providerId] !== null && typeof providers[providerId] === "object" ? providers[providerId] : undefined;
+  const baseURL = typeof provider?.baseURL === "string" ? provider.baseURL : OFFICIAL_URL;
+  const model = typeof settings.defaultModel === "string" ? settings.defaultModel : "deepseek-flash";
+  const keyName = typeof provider?.apiKeyEnv === "string" ? provider.apiKeyEnv : "DEEPSEEK_API_KEY";
+  return { baseURL, model, apiKey: credentials.get(keyName) ?? "" };
+}
+
+async function saveQuickMachine({ baseURL, model, apiKey }) {
+  const url = (baseURL || OFFICIAL_URL).trim().replace(/\/+$/, "");
+  const official = url === OFFICIAL_URL;
+  const apiKeyEnv = official ? "DEEPSEEK_API_KEY" : "DEFAULT_API_KEY";
+  const models = await readJsonMachine("models.json");
+  if (models.providers === null || typeof models.providers !== "object" || Array.isArray(models.providers)) models.providers = {};
+  const existing =
+    models.providers.default !== null && typeof models.providers.default === "object" ? models.providers.default : {};
+  const rest = Array.isArray(existing.models) ? existing.models.filter((entry) => entry && entry.id !== model) : [];
+  models.providers.default = {
+    ...existing,
+    name: typeof existing.name === "string" ? existing.name : "默认",
+    baseURL: url,
+    apiKeyEnv,
+    models: [{ id: model }, ...rest]
+  };
+  await writeMachineFile("models.json", `${JSON.stringify(models, null, 2)}\n`);
+  const settings = await readJsonMachine("settings.json");
+  settings.defaultProvider = "default";
+  settings.defaultModel = model;
+  await writeMachineFile("settings.json", `${JSON.stringify(settings, null, 2)}\n`);
+  if (typeof apiKey === "string" && apiKey !== "") {
+    const raw = (await readMachineFile("credentials.env")) ?? "";
+    await writeMachineFile("credentials.env", setCredential(raw, apiKeyEnv, apiKey));
+  }
+}
+
+/** One-time move of the old localStorage machine config into config/ files. */
+async function migrateLegacyMachine() {
+  let raw = null;
+  try {
+    raw = localStorage.getItem("webcell.machine");
+  } catch {
+    return;
+  }
+  if (raw === null) return;
+  try {
+    const legacy = JSON.parse(raw);
+    const hasFiles =
+      (await readMachineFile("models.json")) !== undefined ||
+      (await readMachineFile("settings.json")) !== undefined ||
+      (await readMachineFile("credentials.env")) !== undefined;
+    if (!hasFiles && legacy !== null && typeof legacy === "object") {
+      await saveQuickMachine({
+        baseURL: typeof legacy.baseURL === "string" && legacy.baseURL.trim() !== "" ? legacy.baseURL : OFFICIAL_URL,
+        model: typeof legacy.model === "string" && legacy.model.trim() !== "" ? legacy.model : "deepseek-flash",
+        apiKey: typeof legacy.apiKey === "string" ? legacy.apiKey : ""
+      });
+    }
+    localStorage.removeItem("webcell.machine");
+  } catch {
+    // best effort; the files can still be edited by hand
+  }
 }
 
 async function fetchText(url) {
@@ -210,8 +313,6 @@ async function openCell(cellId) {
   const ctx = {
     cellId,
     name,
-    readMachineConfig: getMachine,
-    saveMachineConfig: setMachine,
     buildSource: async () => {
       const outcome = await build.build(cellId, vendorUrls);
       if (!outcome.ok) return { ok: false, log: outcome.log };
@@ -292,6 +393,8 @@ async function cleanupCreating() {
 
 async function exportCell(id, name) {
   const files = await opfs.readTree(`cells/${id}`);
+  // config.json is local config (like the reference's gitignored file), not part of the closure.
+  delete files["config.json"];
   const bundle = { format: "web-cell/1", id, name, exportedAt: new Date().toISOString(), files };
   const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
@@ -330,8 +433,10 @@ async function deleteCell(id) {
 // ---------- routing ----------
 
 const actions = {
-  getMachine,
-  setMachine,
+  readMachineFile,
+  writeMachineFile,
+  readQuickMachine,
+  saveQuickMachine,
   openCell: (id) => {
     location.hash = `#/cell/${encodeURIComponent(id)}`;
   },
@@ -358,7 +463,19 @@ document.getElementById("cell-back").addEventListener("click", () => {
 });
 
 // A small debug hook for probes and the console (create/export/import cells).
-window.__softlet = { createCell, importCell, exportCell, deleteCell, openCell, getMachine, setMachine, debug: () => current };
+window.__softlet = {
+  createCell,
+  importCell,
+  exportCell,
+  deleteCell,
+  openCell,
+  readMachineFile,
+  writeMachineFile,
+  readQuickMachine,
+  saveQuickMachine,
+  MACHINE_FILES,
+  debug: () => current
+};
 
 window.addEventListener("hashchange", route);
-route();
+void migrateLegacyMachine().finally(route);

@@ -6,4 +6,4 @@
 - **构建**：站点启动层用 esbuild-wasm 把 `src/ui/main.tsx` 打成 ESM bundle；`vendor/` 里的 react、react-dom、react-markdown、remark-gfm 预打包文件作为 external 引用，跨代共用同一实例。
 - **采纳**：`apply` 校验边界并构建成功后，当前回合结束由启动层导入新 bundle、调用 `mount(container, ctx)`，新 App 渲染进同一个 React root；失败时旧 bundle 继续服务。
 - **工具**：`read` / `write` / `edit` / `list` / `js` / `apply`。`js` 在 Web Worker 里执行，注入同一套 `read/write/edit/list/log`；没有硬超时，模型可传 `timeout`，用户可停止回合来中断。
-- **配置**：模型 baseURL / model / API Key 存在浏览器本地（站点主页），不在细胞目录里。
+- **配置**：机器级在 OPFS `config/`（`AGENTS.md` 进入 `project_instructions` 块、`models.json` 服务目录、`settings.json` 默认选择、`credentials.env` 密钥），主页「机器配置」可编辑；细胞级是 `cells/<id>/config.json`（可选完整 `model` pin 与 `maxFailures`）。解析顺序：代码默认 ← 机器默认 ← 细胞 pin；`settings.json` 选不到时 fail closed，不回落官方端点。`config.json` 不随导出包走。

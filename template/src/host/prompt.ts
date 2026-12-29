@@ -29,7 +29,8 @@ const UNIVERSAL_RULES = [
   "源码是当前状态；改完源码后调用 apply 构建并热替换，运行中的 cell 立即换上新代码。写错了再改，工具报错会出现在下一轮上下文里。",
   "失败是反馈：读错误、再决定下一步；不要为了「确认」反复读同一个文件。",
   "没有 Node、没有 shell、没有文件系统进程：执行代码用 js 工具（Web Worker 里的 JS）。",
-  "模型密钥与机器配置在浏览器本地，不在细胞目录里；永远不要把它们写进任何文件。"
+  "机器配置在 OPFS 的 config/（AGENTS.md、models.json、settings.json、credentials.env），由主页编辑；细胞的本地配置是 config.json（model pin 与 maxFailures）。",
+  "密钥只存在于 config/credentials.env；永远不要把密钥写进细胞的源码或 docs。"
 ];
 
 export function buildSystemPrompt(): string {
@@ -53,7 +54,8 @@ function identityBlock(env: CellEnv): string {
     "- 源码：src/ 下（TypeScript/TSX，无外部构建步骤；改完 apply 即热换）：host/ 宿主与协议、shell/ harness 外壳、stage/ 页面正文",
     "- 界面二分：src/stage/App.tsx 是这个细胞自己的页面（默认空）；src/shell/ 是对话面板外壳；样式 token 只在 src/ui/tokens.css",
     "- 文档：`docs/whitepaper.md` 规定性质；`docs/cell.md` 是运行契约；`AGENTS.md` 是本细胞约定",
-    "- 目录契约：agent.json / src / docs / catalog / AGENTS.md / vendor / deps.json"
+    "- 机器配置（本浏览器）：config/（AGENTS.md、models.json、settings.json、credentials.env），主页可编辑；细胞本地配置：config.json（可选 model pin 与 maxFailures）",
+    "- 目录契约：agent.json / config.json / src / docs / catalog / AGENTS.md / vendor / deps.json"
   ].join("\n");
 }
 
@@ -61,19 +63,23 @@ function truncate(text: string): string {
   return text.length > MAX_CONVENTION ? `${text.slice(0, MAX_CONVENTION)}\n…（已截断）` : text;
 }
 
-async function projectInstructionsBlock(vfs: Vfs, env: CellEnv): Promise<string | undefined> {
-  let text: string;
+async function readOptional(vfs: Vfs, path: string): Promise<string> {
   try {
-    text = (await vfs.readText("AGENTS.md")).trim();
+    return (await vfs.readText(path)).trim();
   } catch {
-    return undefined;
+    return "";
   }
-  if (text === "") return undefined;
-  return [
-    LATEST,
-    "本细胞自己的约定。",
-    `<softlet:cell path="cells/${env.cellId}/AGENTS.md">\n${truncate(text)}\n</softlet:cell>`
-  ].join("\n");
+}
+
+/** Machine-level conventions first, then the cell's own; omitted when both are empty. */
+async function projectInstructionsBlock(vfs: Vfs, env: CellEnv): Promise<string | undefined> {
+  const machine = await readOptional(vfs, "config/AGENTS.md");
+  const cellText = await readOptional(vfs, "AGENTS.md");
+  if (machine === "" && cellText === "") return undefined;
+  const lines = [LATEST, "机器级在前，本细胞在后。"];
+  if (machine !== "") lines.push(`<softlet:machine path="config/AGENTS.md">\n${truncate(machine)}\n</softlet:machine>`);
+  if (cellText !== "") lines.push(`<softlet:cell path="cells/${env.cellId}/AGENTS.md">\n${truncate(cellText)}\n</softlet:cell>`);
+  return lines.join("\n");
 }
 
 function dedupe(rules: string[]): string[] {
