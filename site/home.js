@@ -18,6 +18,7 @@ export async function renderHome(container, actions) {
       <input id="import-file" type="file" accept=".json,application/json" hidden>
       <button id="toggle-machine" type="button">机器配置</button>
     </div>
+    <div id="storage-line"></div>
     <section id="machine-section" hidden>
       <h2>机器配置（这台浏览器，OPFS 的 config/）</h2>
       <div class="panel">
@@ -29,6 +30,7 @@ export async function renderHome(container, actions) {
           <button data-tab="credentials.env" type="button">credentials.env</button>
         </div>
         <div id="machine-quick">
+          <div id="machine-issues" class="issues" hidden></div>
           <label>Base URL <input id="machine-base-url" type="text" placeholder="https://api.deepseek.com"></label>
           <label>模型 <input id="machine-model" type="text" placeholder="deepseek-flash"></label>
           <label>API Key <input id="machine-key" type="password" placeholder="sk-..."></label>
@@ -127,6 +129,10 @@ export async function renderHome(container, actions) {
     $("#machine-base-url").value = machine.baseURL;
     $("#machine-model").value = machine.model;
     $("#machine-key").value = machine.apiKey;
+    const issues = $("#machine-issues");
+    const list = Array.isArray(machine.issues) ? machine.issues : [];
+    issues.textContent = list.length === 0 ? "" : `配置检查：\n- ${list.join("\n- ")}`;
+    issues.hidden = list.length === 0;
   }
 
   async function showMachineTab(tab) {
@@ -196,6 +202,7 @@ export async function renderHome(container, actions) {
       await actions.writeMachineFile(tab, text);
       machineFileCache.set(tab, text);
       machineFileNote("已保存");
+      await loadQuickMachine();
     } catch (error) {
       machineFileNote(`保存失败：${error.message}`);
     }
@@ -230,16 +237,20 @@ export async function renderHome(container, actions) {
         <span class="id">${escapeHtml(entry.name)}</span>
         <span class="spacer"></span>
         <button data-act="open" type="button">打开</button>
+        <button data-act="reload" type="button" title="重新构建并挂载（修好源码后重开）">重载</button>
         <button data-act="files" type="button">文件</button>
-        <button data-act="export" type="button">导出</button>
+        <button data-act="export" type="button" title="导出源码、记忆与依赖">导出</button>
+        <button data-act="export-source" type="button" title="只导出闭包源码（不含记忆、快照与图片附件）">源码</button>
         <button data-act="delete" type="button" class="danger">删除</button>
       `;
       card.querySelector('[data-act="open"]').addEventListener("click", () => actions.openCell(entry.name));
+      card.querySelector('[data-act="reload"]').addEventListener("click", () => actions.reloadCell(entry.name));
       card.querySelector('[data-act="files"]').addEventListener("click", () => {
         $("#files-section").scrollIntoView({ behavior: "smooth" });
         void selectFile(`cells/${entry.name}/agent.json`);
       });
-      card.querySelector('[data-act="export"]').addEventListener("click", () => void actions.exportCell(entry.name, name));
+      card.querySelector('[data-act="export"]').addEventListener("click", () => void actions.exportCell(entry.name, name, "all"));
+      card.querySelector('[data-act="export-source"]').addEventListener("click", () => void actions.exportCell(entry.name, name, "source"));
       card.querySelector('[data-act="delete"]').addEventListener("click", async () => {
         if (!confirm(`删除 cell「${name}」及其全部记忆？`)) return;
         await actions.deleteCell(entry.name);
@@ -247,6 +258,48 @@ export async function renderHome(container, actions) {
         await renderTree();
       });
       listEl.appendChild(card);
+    }
+  }
+
+  function formatBytes(value) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return "?";
+    if (value >= 1024 * 1024 * 1024) return `${(value / 1024 / 1024 / 1024).toFixed(1)} GB`;
+    if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
+    if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
+    return `${value} B`;
+  }
+
+  async function renderStorage() {
+    const line = $("#storage-line");
+    if (line === null) return;
+    let persisted = false;
+    let estimate;
+    try {
+      persisted = await navigator.storage.persisted();
+      estimate = await navigator.storage.estimate();
+    } catch {
+      // storage manager unavailable (private mode etc.): nothing to show
+      return;
+    }
+    const used = estimate?.usage;
+    const quota = estimate?.quota;
+    line.innerHTML = "";
+    const text = document.createElement("span");
+    text.textContent = `OPFS 已用 ${formatBytes(used)}${typeof quota === "number" ? ` / 可用约 ${formatBytes(quota)}` : ""} · ${persisted ? "已持久存储" : "未申请持久存储（空间紧张时浏览器可能清理）"}`;
+    line.appendChild(text);
+    if (!persisted) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "申请持久存储";
+      button.addEventListener("click", async () => {
+        try {
+          await navigator.storage.persist();
+          await renderStorage();
+        } catch (error) {
+          text.textContent = `申请失败：${error.message}`;
+        }
+      });
+      line.appendChild(button);
     }
   }
 
@@ -429,4 +482,5 @@ export async function renderHome(container, actions) {
 
   await refreshCells();
   await renderTree();
+  await renderStorage();
 }

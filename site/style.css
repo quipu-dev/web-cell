@@ -253,6 +253,30 @@ section h2 {
   color: var(--danger);
 }
 
+#cell-reload {
+  margin: 0 20px;
+}
+
+#storage-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.issues {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  color: var(--danger);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
 @media (max-width: 720px) {
   #home {
     padding: 14px 12px 48px;

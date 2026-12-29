@@ -81,17 +81,68 @@ async function readJsonMachine(name) {
   return {};
 }
 
+/**
+ * Read the machine config for the homepage quick form and validate its
+ * semantics (the host's own parser is the authority inside a cell; this is the
+ * homepage's early warning so a saved file that the cell would refuse shows up
+ * before opening a cell).
+ */
 async function readQuickMachine() {
-  const models = await readJsonMachine("models.json");
-  const settings = await readJsonMachine("settings.json");
+  const issues = [];
+  let models = {};
+  const modelsRaw = await readMachineFile("models.json");
+  if (modelsRaw !== undefined && modelsRaw.trim() !== "") {
+    try {
+      const parsed = JSON.parse(modelsRaw);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) models = parsed;
+      else issues.push("models.json 顶层必须是对象");
+    } catch (error) {
+      issues.push(`models.json 不是合法 JSON：${error.message}`);
+    }
+  }
+  let settings = {};
+  const settingsRaw = await readMachineFile("settings.json");
+  if (settingsRaw !== undefined && settingsRaw.trim() !== "") {
+    try {
+      const parsed = JSON.parse(settingsRaw);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) settings = parsed;
+      else issues.push("settings.json 顶层必须是对象");
+    } catch (error) {
+      issues.push(`settings.json 不是合法 JSON：${error.message}`);
+    }
+  }
+  const providers = models.providers !== null && typeof models.providers === "object" && !Array.isArray(models.providers) ? models.providers : {};
+  for (const [id, entry] of Object.entries(providers)) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      issues.push(`models.json: providers.${id} 必须是对象`);
+      continue;
+    }
+    if (typeof entry.baseURL !== "string" || !/^https?:\/\//.test(entry.baseURL)) {
+      issues.push(`models.json: providers.${id}.baseURL 必须是 http(s) 地址`);
+    }
+    if (typeof entry.apiKeyEnv !== "string" || entry.apiKeyEnv.trim() === "") {
+      issues.push(`models.json: providers.${id}.apiKeyEnv 不能为空`);
+    }
+    if (!Array.isArray(entry.models) || entry.models.length === 0) {
+      issues.push(`models.json: providers.${id}.models 至少要有一个模型`);
+    }
+  }
   const credentials = parseCredentials((await readMachineFile("credentials.env")) ?? "");
   const providerId = typeof settings.defaultProvider === "string" ? settings.defaultProvider : "default";
-  const providers = models.providers !== null && typeof models.providers === "object" ? models.providers : {};
-  const provider = providers[providerId] !== null && typeof providers[providerId] === "object" ? providers[providerId] : undefined;
+  const provider = providers[providerId] !== null && typeof providers[providerId] === "object" && !Array.isArray(providers[providerId]) ? providers[providerId] : undefined;
+  if (settingsRaw !== undefined && settingsRaw.trim() !== "") {
+    if (provider === undefined) {
+      issues.push(`settings.json: defaultProvider ${String(settings.defaultProvider ?? "（空）")} 不在 models.json 里`);
+    } else if (!Array.isArray(provider.models) || !provider.models.some((entry) => entry && entry.id === settings.defaultModel)) {
+      issues.push(`settings.json: defaultModel ${String(settings.defaultModel ?? "（空）")} 不在 providers.${providerId}.models 里`);
+    }
+  }
   const baseURL = typeof provider?.baseURL === "string" ? provider.baseURL : OFFICIAL_URL;
   const model = typeof settings.defaultModel === "string" ? settings.defaultModel : "deepseek-flash";
   const keyName = typeof provider?.apiKeyEnv === "string" ? provider.apiKeyEnv : "DEEPSEEK_API_KEY";
-  return { baseURL, model, apiKey: credentials.get(keyName) ?? "" };
+  const apiKey = credentials.get(keyName) ?? "";
+  if (provider !== undefined && apiKey === "") issues.push(`credentials.env: 缺少 ${keyName}`);
+  return { baseURL, model, apiKey, issues };
 }
 
 async function saveQuickMachine({ baseURL, model, apiKey }) {
@@ -316,9 +367,12 @@ function disposeCurrent() {
   cellError.hidden = true;
 }
 
+const cellReload = document.getElementById("cell-reload");
+
 function showCellError(text) {
   cellError.textContent = text;
   cellError.hidden = false;
+  if (cellReload !== null) cellReload.hidden = false;
 }
 
 async function mountBundle(state, entryUrl, css) {
@@ -329,6 +383,7 @@ async function mountBundle(state, entryUrl, css) {
     if (typeof module.mount !== "function") throw new Error("bundle 没有导出 mount(container, ctx)");
     state.handle = await module.mount(cellRoot, state.ctx);
     cellError.hidden = true;
+    if (cellReload !== null) cellReload.hidden = true;
   } catch (error) {
     showCellError(`加载失败：\n${error?.stack || error}`);
     await appendLog(state.cellId, `load failed: ${error?.message || error}`);
@@ -400,27 +455,40 @@ async function openCell(cellId) {
 async function writeTemplate(base, onProgress) {
   const manifest = JSON.parse(await fetchText("/template-manifest.json"));
   const vendorManifest = JSON.parse(await fetchText("/vendor-manifest.json"));
-  const total = manifest.files.length + vendorManifest.files.length;
+  const jobs = [];
+  for (const path of manifest.files) jobs.push([`${base}/${path}`, `/template/${path}`]);
+  for (const file of vendorManifest.files) jobs.push([`${base}/vendor/${file}`, `/vendor/${file}`]);
+  const total = jobs.length + 1;
   let done = 0;
   const step = () => {
     done += 1;
     onProgress?.({ done, total });
   };
-  for (const path of manifest.files) {
-    await opfs.writeText(`${base}/${path}`, await fetchText(`/template/${path}`));
-    step();
-  }
-  for (const file of vendorManifest.files) {
-    await opfs.writeText(`${base}/vendor/${file}`, await fetchText(`/vendor/${file}`));
-    step();
-  }
+  // Fetch a few files at a time: a cell closure is ~100 small files and serial
+  // fetches on a phone take noticeably longer.
+  let next = 0;
+  const runners = Array.from({ length: Math.min(6, jobs.length) }, async () => {
+    for (;;) {
+      const index = next++;
+      if (index >= jobs.length) return;
+      const [target, url] = jobs[index];
+      await opfs.writeText(target, await fetchText(url));
+      step();
+    }
+  });
+  await Promise.all(runners);
   await opfs.writeText(`${base}/deps.json`, "{}\n");
+  step();
 }
 
 async function createCell(name, onProgress) {
   const id = crypto.randomUUID();
   const temp = `cells/.creating-${id}`;
   try {
+    // Ask for persistent storage while the click still counts as a user gesture.
+    if (typeof navigator.storage?.persist === "function") {
+      await navigator.storage.persist().catch(() => false);
+    }
     await writeTemplate(temp, onProgress);
     const agent = JSON.parse(await opfs.readText(`${temp}/agent.json`));
     agent.id = id;
@@ -449,16 +517,34 @@ async function cleanupCreating() {
   }
 }
 
-async function exportCell(id, name) {
+async function exportCell(id, name, scope) {
   const files = await opfs.readTree(`cells/${id}`);
   // config.json is local config (like the reference's gitignored file), not part of the closure.
   delete files["config.json"];
-  const bundle = { format: "web-cell/1", id, name, exportedAt: new Date().toISOString(), files };
+  // Attachment bytes are binary and the bundle is text; they stay in the browser.
+  for (const path of Object.keys(files)) {
+    if (path.startsWith("data/attachments/")) delete files[path];
+  }
+  // A source-only bundle keeps the code, docs, vendor and deps; memory and
+  // snapshots stay behind.
+  if (scope === "source") {
+    for (const path of Object.keys(files)) {
+      if (path.startsWith("data/") || path.startsWith("generations/")) delete files[path];
+    }
+  }
+  const bundle = {
+    format: "web-cell/1",
+    id,
+    name,
+    ...(scope === "source" ? { scope: "source" } : {}),
+    exportedAt: new Date().toISOString(),
+    files
+  };
   const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${name || id}.webcell.json`;
+  link.download = `${name || id}${scope === "source" ? ".source" : ""}.webcell.json`;
   link.click();
   URL.revokeObjectURL(url);
 }
@@ -488,6 +574,13 @@ async function deleteCell(id) {
   await opfs.remove(`cells/${id}`);
 }
 
+/** Open a cell fresh from disk; reloads the page when it is already open. */
+function reloadCell(id) {
+  const target = `#/cell/${encodeURIComponent(id)}`;
+  if (location.hash === target) location.reload();
+  else location.hash = target;
+}
+
 // ---------- routing ----------
 
 const actions = {
@@ -498,6 +591,7 @@ const actions = {
   openCell: (id) => {
     location.hash = `#/cell/${encodeURIComponent(id)}`;
   },
+  reloadCell,
   createCell,
   importCell,
   exportCell,
@@ -520,6 +614,8 @@ document.getElementById("cell-back").addEventListener("click", () => {
   location.hash = "#/";
 });
 
+cellReload?.addEventListener("click", () => location.reload());
+
 // A small debug hook for probes and the console (create/export/import cells).
 window.__softlet = {
   createCell,
@@ -527,6 +623,7 @@ window.__softlet = {
   exportCell,
   deleteCell,
   openCell,
+  reloadCell,
   readMachineFile,
   writeMachineFile,
   readQuickMachine,

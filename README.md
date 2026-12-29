@@ -41,7 +41,8 @@ pnpm deploy         # 构建并用 wrangler 直传 Cloudflare Pages
 - **构建**：站点启动层用 esbuild-wasm 在 Worker 里把 `src/ui/main.tsx` 打成 ESM bundle；`vendor/` 里的 react / react-dom / react-markdown / remark-gfm 预打包文件作为 external，跨代共用同一个 React 实例。
 - **采纳**：`apply` 做边界检查（stage/shell 导入方向、shell.css 只消费 tokens）+ 构建 + 快照，成功后在当前回合结束时由启动层导入新 bundle、换掉页面；失败保留旧代码、错误回到模型上下文。
 - **工具**：`read` / `write` / `edit` / `list` / `js` / `apply` / `deps` / `verify`。`js` 在 Web Worker 里执行，注入同一套 `read/write/edit/list/log`；没有硬超时（模型可传 `timeout`，用户可停止回合）。`verify` 在 Worker 里用站点静态资源提供的 TypeScript（`/ts/`：编译器、lib、React 类型）对 `src/` 跑 `tsc --noEmit`，与 `apply` 互相独立。`deps` 从 npm registry 安装依赖：校验 integrity、递归 `dependencies`、esbuild-wasm 打成一个 ESM chunk 放进 `vendor/deps/` 并记入 `deps.json`（react 等保持 external，共用细胞 vendor 实例）。
-- **复制**：主页导出 JSON 包（源码 + 记忆），导入时铸新 id；删除 = 删 `cells/<id>/`。
+- **复制**：主页可导出 JSON 包（「导出」含源码 + 记忆 + 依赖，「源码」只含闭包不含 `data/` 与 `generations/`；图片附件二进制不随文本包走），导入总是铸新 id；删除 = 删 `cells/<id>/`。主页卡片「重载」重新构建并挂载 cell，cell 加载失败时页面提供「重新加载页面」。
+- **持久性**：主页显示 `storage.estimate()` 与是否已申请持久存储，可手动申请；新建 cell 时也会在用户手势内顺手调用 `storage.persist()`。
 - **外部修复**：主页的文件浏览器直接读写 OPFS；写坏源码导致 cell 无法加载时，主页照常工作。
 
 ## 边界

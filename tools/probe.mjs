@@ -573,6 +573,18 @@ async function main() {
     await waitFor(cdp, "turn 2 settled", "window.__webCell && window.__webCell.cell.running === false");
     assert(true, "js tool wrote data/probe.txt through the host VFS");
 
+    const moved = await cdp.evaluate(`(async () => {
+      const vfs = window.__webCell.cell.vfs;
+      await vfs.writeText("data/move-src/a.txt", "A");
+      await vfs.writeBytes("data/move-src/b.bin", new Uint8Array([0, 255, 7]));
+      await vfs.move("data/move-src", "data/move-dst");
+      const text = await vfs.readText("data/move-dst/a.txt");
+      const bytes = await vfs.readBytes("data/move-dst/b.bin");
+      const gone = !(await vfs.exists("data/move-src"));
+      return text === "A" && bytes.length === 3 && bytes[1] === 255 && gone;
+    })()`);
+    assert(moved === true, "vfs.move copies and removes when FileSystemHandle.move is absent");
+
     console.log("4. turn 3: broken source fails apply, old stage keeps serving");
     await cdp.evaluate(`window.__webCell.cell.send("写坏页面")`);
     await waitFor(cdp, "turn 3 settled", "window.__webCell && window.__webCell.cell.running === false && !document.body.textContent.includes('正在运行')", 60000);

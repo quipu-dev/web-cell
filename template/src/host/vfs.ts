@@ -221,8 +221,17 @@ export class Vfs {
     const movable = handle as FileSystemHandle & {
       move?: (dir?: FileSystemDirectoryHandle, name?: string) => Promise<void>;
     };
-    if (typeof movable.move !== "function") throw new VfsError("这个浏览器不支持 OPFS 重命名");
-    await movable.move(targetDir, targetName);
+    if (typeof movable.move === "function") {
+      await movable.move(targetDir, targetName);
+      return;
+    }
+    // Browsers without FileSystemHandle.move: copy the file or tree, then drop the source.
+    if (handle.kind === "file") {
+      await this.writeBytes(to, await this.readBytes(from));
+    } else {
+      await this.copyTree(from, to);
+    }
+    await this.remove(from);
   }
 
   async list(path: string): Promise<VfsEntry[]> {
@@ -261,7 +270,7 @@ export class Vfs {
       if (entry.kind === "dir") {
         await this.copyTree(source, target);
       } else {
-        await this.writeText(target, await this.readText(source));
+        await this.writeBytes(target, await this.readBytes(source));
       }
     }
   }
