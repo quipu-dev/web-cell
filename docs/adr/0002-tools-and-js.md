@@ -1,6 +1,6 @@
 # 工具面：read/write/edit/list 是 js 的快捷方式，js 不设硬超时
 
-- 状态：已接受
+- 状态：已被 [0012](0012-js-only-file-tools.md) 取代
 - 日期：2026-12-29
 
 ## 背景

@@ -11,7 +11,7 @@
 - 页面样式自包含：`src/ui/base.css` 提供元素基线与移动端输入尺寸，`src/ui/tokens.css` 定义变量；站点启动层不给 cell 节点套样式。返回主页控件在 `src/shell/`，由 `src/ui/App.tsx` 调用 `cell.goHome()`，属于 cell 源码，可改可删。
 - 改完 `src/` 后调用 `apply`：它做边界检查、构建宿主与页面两个产物并写一代快照。宿主立即热替换；调用 `apply` 的那个回合在当前步骤结束时交给新宿主继续，下一次模型请求使用新工具与更新后的上下文。页面产物变了只提示读者：面板顶部有「更新」，点击就地换新，不自动刷新；读者可在设置里改为自动。构建失败、新宿主导入失败或源码没变时旧宿主与旧页面继续服务，错误回到下一轮上下文（没变时返回 unchanged）。
 - 类型检查用 `verify` 工具（浏览器内 `tsc --noEmit`，检查 `src/` 全部 `.ts/.tsx`，跳过 `*.test.ts`）；它只读、不构建，与 `apply` 互相独立。已安装依赖在 verify 里按 `any` 处理。
-- 没有 shell：执行代码用 `js` 工具（Web Worker 里的 JS，注入 `read/write/edit/list/log`，无硬超时）。用户可停止整个回合，也可在运行中的 `js` 工具行上点「停止这次调用」只终止该 Worker（工具结果记为中断，回合继续）；`write` / `edit` / `list` 工具只是 `js` 的快捷方式，同一套宿主函数。
+- 没有 shell：文件操作只有 `js` 工具这一条路（Web Worker 里的 JS，无硬超时，不注入 helper）。文件用 OPFS 原生 API 自己访问：`navigator.storage.getDirectory()` 是根，本细胞在 `cells/<id>/`，机器配置在 `config/`；要交回的东西用 `return`。删除用 `removeEntry(name, { recursive: true })`，不可恢复；移动/重命名在 `FileSystemHandle.move` 不可用时自己复制再删旧路径。用户可停止整个回合，也可在运行中的 `js` 工具行上点「停止这次调用」只终止该 Worker（工具结果记为中断，回合继续）。
 - 第三方库用 `deps` 工具安装（npm registry tarball → integrity 校验 → 递归 dependencies → esbuild-wasm 打成 `vendor/deps/<name>.js`，记录进 `deps.json`）；react、react-dom 等保持 external，共用 vendor 的同一实例。只支持包根入口。
 - 机器配置在 OPFS 的 `config/`（`AGENTS.md`、`models.json`、`settings.json`、`credentials.env`），由主页「机器配置」编辑；本细胞的本地配置是 `config.json`（可选的完整 `model` pin 与 `maxFailures`）。密钥只在 `config/credentials.env`，不要把密钥写进细胞源码或 docs。
 - 长任务（`js` 不传 timeout）不跨页面刷新存活：把中间状态写进文件。

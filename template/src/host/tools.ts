@@ -1,9 +1,10 @@
 /**
- * The tool surface: read / write / edit / list are shortcuts over the same
- * host functions the `js` tool injects into its Worker. `apply` builds the
- * cell's TypeScript and swaps the running generation.
+ * The tool surface: every file operation happens inside the `js` tool. Its
+ * Worker injects nothing — the snippet reaches OPFS through
+ * `navigator.storage.getDirectory()` and returns its result as text. `apply`
+ * builds the cell's TypeScript and swaps the running generation.
  */
-import { Vfs, VfsError } from "./vfs.js";
+import { Vfs } from "./vfs.js";
 import {
   DEFAULT_REGISTRY,
   describeDependencies,
@@ -26,58 +27,12 @@ export type ToolDef = {
   run(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
 };
 
-const MAX_READ_LINES = 2000;
-const MAX_READ_BYTES = 50 * 1024;
 const MAX_OUTPUT = 100_000;
 const DEFAULT_JS_TIMEOUT_SECONDS = 0; // 0 = no limit; the reader stops it by hand
 
 export function truncateTail(text: string, limit = MAX_OUTPUT): string {
   if (text.length <= limit) return text;
   return `…（前面已截断，只保留尾部 ${limit} 字符）\n${text.slice(text.length - limit)}`;
-}
-
-export function lineCount(text: string): number {
-  return text === "" ? 0 : text.split("\n").length;
-}
-
-export async function readFileText(vfs: Vfs, path: string, offset?: number, limit?: number): Promise<string> {
-  const text = await vfs.readText(path);
-  const lines = text.split("\n");
-  const total = lines.length;
-  const start = Math.max(1, Math.floor(offset ?? 1));
-  const count = Math.min(Math.floor(limit ?? MAX_READ_LINES), MAX_READ_LINES);
-  const slice = lines.slice(start - 1, start - 1 + count).join("\n");
-  let out = slice;
-  if (start > 1 || start - 1 + count < total) {
-    out = `（第 ${start}–${Math.min(total, start - 1 + count)} 行，共 ${total} 行）\n${out}`;
-  }
-  if (out.length > MAX_READ_BYTES) {
-    out = `${out.slice(0, MAX_READ_BYTES)}\n…（已截断，共 ${text.length} 字节；用 offset/limit 分段读）`;
-  }
-  return out;
-}
-
-export async function editFileText(vfs: Vfs, path: string, oldString: string, newString: string): Promise<string> {
-  if (typeof oldString !== "string" || oldString === "") throw new VfsError("oldString 不能为空");
-  const text = await vfs.readText(path);
-  const first = text.indexOf(oldString);
-  if (first === -1) throw new VfsError(`在 ${path} 里找不到 oldString`);
-  if (text.indexOf(oldString, first + oldString.length) !== -1) {
-    throw new VfsError(`oldString 在 ${path} 里出现多次，需要唯一`);
-  }
-  const next = text.slice(0, first) + String(newString ?? "") + text.slice(first + oldString.length);
-  await vfs.writeText(path, next);
-  return `已编辑 ${path}（${oldString.length} → ${String(newString ?? "").length} 字符）`;
-}
-
-export async function listDirText(vfs: Vfs, path: string): Promise<string> {
-  const entries = await vfs.list(path === "" ? "." : path);
-  if (entries.length === 0) return "(空)";
-  return entries
-    .map((entry) =>
-      entry.kind === "dir" ? `dir  ${entry.name}/` : `file ${entry.name}${entry.size === undefined ? "" : ` (${entry.size} 字节)`}`
-    )
-    .join("\n");
 }
 
 type JsHost = { vfs: Vfs; activeWorkers: Map<string, () => void> };
@@ -104,10 +59,8 @@ function runJs(
       const blob = new Blob([workerSource], { type: "text/javascript" });
       const url = URL.createObjectURL(blob);
       const worker = new Worker(url, { type: "module" });
-      const channel = new MessageChannel();
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const logs: string[] = [];
 
       const cleanup = (): void => {
         if (timer !== undefined) clearTimeout(timer);
@@ -118,7 +71,6 @@ function runJs(
         } catch {
           // already gone
         }
-        channel.port1.close();
         URL.revokeObjectURL(url);
       };
       const finish = (result: ToolResult): void => {
@@ -146,36 +98,13 @@ function runJs(
         }, timeoutSeconds * 1000);
       }
 
-      channel.port1.onmessage = (event: MessageEvent) => {
-        void (async () => {
-          const message = event.data as { id: number; op: string; args: unknown[] };
-          try {
-            let value: unknown;
-            if (message.op === "read") value = await host.vfs.readText(String(message.args[0] ?? ""));
-            else if (message.op === "write") {
-              await host.vfs.writeText(String(message.args[0] ?? ""), String(message.args[1] ?? ""));
-              value = "ok";
-            } else if (message.op === "edit") {
-              value = await editFileText(host.vfs, String(message.args[0] ?? ""), String(message.args[1] ?? ""), String(message.args[2] ?? ""));
-            } else if (message.op === "list") value = await listDirText(host.vfs, String(message.args[0] ?? "."));
-            else throw new Error(`未知操作：${message.op}`);
-            channel.port1.postMessage({ id: message.id, ok: true, value });
-          } catch (error) {
-            channel.port1.postMessage({ id: message.id, ok: false, error: error instanceof Error ? error.message : String(error) });
-          }
-        })();
-      };
-
       worker.onmessage = (event: MessageEvent) => {
-        const message = event.data as { type: string; value?: string; logs?: string[]; error?: string; stack?: string };
-        if (Array.isArray(message.logs)) logs.push(...message.logs);
-        const logText = logs.length === 0 ? "" : `log:\n${logs.join("\n")}\n`;
+        const message = event.data as { type: string; value?: string; error?: string; stack?: string };
         if (message.type === "done") {
-          const value = message.value ?? "undefined";
-          finish({ text: truncateTail(`${logText}${value}`) });
+          finish({ text: truncateTail(message.value ?? "undefined") });
         } else {
           finish({
-            text: truncateTail(`${logText}错误：${message.error ?? "未知错误"}${message.stack ? `\n${message.stack}` : ""}`),
+            text: truncateTail(`错误：${message.error ?? "未知错误"}${message.stack ? `\n${message.stack}` : ""}`),
             isError: true
           });
         }
@@ -183,7 +112,7 @@ function runJs(
       worker.onerror = (event: ErrorEvent) => {
         finish({ text: `Worker 错误：${event.message || "未知"}`, isError: true });
       };
-      worker.postMessage({ port: channel.port2, code }, [channel.port2]);
+      worker.postMessage({ code });
     })();
   });
 }
@@ -215,81 +144,8 @@ export function createTools(deps: ToolDeps): {
   };
 
   define(
-    "read",
-    "读取文件内容。相对路径从细胞根目录算起（`cells/<id>/...` 指向任意细胞）。大文件用 offset/limit 按行分段；列目录用 list。",
-    {
-      type: "object",
-      additionalProperties: false,
-      required: ["path"],
-      properties: {
-        path: { type: "string" },
-        offset: { type: "integer", minimum: 1, description: "起始行（1-indexed）" },
-        limit: { type: "integer", minimum: 1, description: "最多读多少行" }
-      }
-    },
-    "读取文件内容；大文件用 offset/limit 按行分段。目录用 list。",
-    ["看过的内容已经在上下文里；只有确实需要、且上下文里没有的文件才再 read。"],
-    async (args) => ({
-      text: await readFileText(
-        deps.vfs,
-        String(args.path ?? ""),
-        typeof args.offset === "number" ? args.offset : undefined,
-        typeof args.limit === "number" ? args.limit : undefined
-      )
-    })
-  );
-
-  define(
-    "write",
-    "整文件写入；新建文件、大改用它。",
-    {
-      type: "object",
-      additionalProperties: false,
-      required: ["path", "content"],
-      properties: { path: { type: "string" }, content: { type: "string" } }
-    },
-    "整文件写入；新建文件、大改用它。",
-    ["新建文件或整体重写用 write；改局部用 edit。"],
-    async (args) => {
-      const path = String(args.path ?? "");
-      const content = String(args.content ?? "");
-      await deps.vfs.writeText(path, content);
-      return { text: `已写入 ${path}（${content.length} 字符）` };
-    }
-  );
-
-  define(
-    "edit",
-    "局部替换，oldString 必须恰好出现一次；小改优先用它。",
-    {
-      type: "object",
-      additionalProperties: false,
-      required: ["path", "oldString", "newString"],
-      properties: { path: { type: "string" }, oldString: { type: "string" }, newString: { type: "string" } }
-    },
-    "局部替换，oldString 必须恰好出现一次；小改优先用它。",
-    [],
-    async (args) => ({
-      text: await editFileText(deps.vfs, String(args.path ?? ""), String(args.oldString ?? ""), String(args.newString ?? ""))
-    })
-  );
-
-  define(
-    "list",
-    "列出目录内容（目录与文件、大小）。",
-    {
-      type: "object",
-      additionalProperties: false,
-      properties: { path: { type: "string", description: "目录路径，默认细胞根目录" } }
-    },
-    "列出目录内容。",
-    ["需要知道有哪些文件时用 list。"],
-    async (args) => ({ text: await listDirText(deps.vfs, String(args.path ?? ".")) })
-  );
-
-  define(
     "js",
-    "在 Web Worker 里执行一段 JS（async，可用 await 与 return）。注入 read(path)/write(path,text)/edit(path,old,new)/list(path)/log(...)；没有 Node、没有 shell。不传 timeout 表示不限时，用户可手动停止；传 timeout（秒）则到点终止。",
+    "在 Web Worker 里执行一段 JS（async 函数体：可用 await，用 return 交回结果）。每次调用都是新 Worker，不注入任何 helper；文件用 OPFS 原生 API 自己访问：navigator.storage.getDirectory() 是根，本细胞在 cells/<id>/（id 见 cell_identity），机器配置在 config/。目录用 getDirectoryHandle(name) 逐级进入，读写用 getFileHandle(name) 再 getFile().text() / createWritable()，删除用 removeEntry(name, { recursive: true })（不可恢复）。没有 Node、没有 shell、没有 log，要说的都放进返回值。不传 timeout 表示不限时，用户可手动停止；传 timeout（秒）则到点终止。",
     {
       type: "object",
       additionalProperties: false,
@@ -299,9 +155,12 @@ export function createTools(deps: ToolDeps): {
         timeout: { type: "integer", minimum: 1, description: "可选：硬超时（秒）；不传表示不限时" }
       }
     },
-    "在 Worker 里执行 JS；注入 read/write/edit/list/log；不传 timeout 就不限时。",
+    "在 Worker 里执行 JS；不注入 helper，文件走 OPFS（navigator.storage.getDirectory()）；用 return 交回结果；不传 timeout 就不限时。",
     [
-      "write/edit/list 工具只是 js 的快捷方式：复杂一点的文件操作直接在 js 里 await write(...) / await list(...)。",
+      "所有文件操作都在 js 里用 OPFS 自己做：目录用 getDirectoryHandle(name) 逐级进入，文件用 getFileHandle(name) 后 getFile().text() 读、createWritable() + write(text) + close() 写；删除用 removeEntry(name, { recursive: true })——不可恢复，先确认路径。FileSystemHandle.move 可用时用它移动或重命名，否则读/复制到新路径再删旧路径。",
+      "OPFS 路径从根写起：cells/<id>/...（本细胞 id 取 cell_identity 里的那串）、config/...（机器配置）；名字里不能带 / 或 ..，逐级 getDirectoryHandle；拿不到 id 时先列 cells/。",
+      "局部编辑自己读出来改：indexOf 确认目标串恰好出现一次再写回；列目录用 for await (const [name, handle] of dir.entries())；读大文件只取需要的切片，不要把整份内容塞进返回值。",
+      "搜索自己遍历：跳过 generations/ 快照目录、跳过二进制（含 \\u0000 字符）与超大文件，只保留前 200 条命中，免得把整个目录塞进上下文。",
       "长任务不传 timeout，自己把检查点写进文件；卡住时用户可以手动停止。"
     ],
     async (args, context) => {

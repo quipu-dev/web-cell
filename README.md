@@ -51,7 +51,7 @@ system/template/        站点缓存的新建 cell 模板快照
 1. **站点启动层**（`site/`）是静态站点：细胞、文件、设置页面，模板缓存、构建 Worker、加载面与失败面。它不导入任何 cell 代码。
 2. **新建 cell**：从模板快照复制到 OPFS 的 `cells/<id>/`，改写 `agent.json`；模板不完整时先下载到 `system/template/`。
 3. **打开 cell**：读取 cell 自己的 vendor，在 Worker 里用 esbuild-wasm 分别构建宿主入口 `src/host/main.ts` 与页面入口 `src/ui/main.tsx`。站点把宿主与页面作为两代分别装入：宿主不碰 DOM，页面拿到站点运行时的稳定 cell 接口；正文、浮球、面板和返回主页按钮都由页面源码渲染。
-4. **对话**：agent 通过 `read` / `write` / `edit` / `list` / `js` / `apply` / `deps` / `verify` 工作。`read`、`write`、`edit`、`list` 是同一套 VFS 的快捷方式；`js` 在 Web Worker 里执行；`verify` 跑 `tsc --noEmit`；`deps` 安装 npm 包。
+4. **对话**：agent 通过 `js` / `apply` / `deps` / `verify` 工作。文件操作全部在 `js` 里用 OPFS 原生 API 完成，Worker 不注入 helper；`js` 在 Web Worker 里执行；`verify` 跑 `tsc --noEmit`；`deps` 安装 npm 包。
 5. **采纳**：源文件写入立即落到 OPFS。`apply` 检查模块导入边界、构建宿主与页面、比较产物摘要、写一代快照。宿主立即热替换：调用 `apply` 的回合在当前工具步骤结束后交给新宿主继续，下一次模型请求使用新工具与更新后的上下文；页面构建只标记待更新，读者在面板顶部点「更新」后就地换新（可在设置里改为回合结束后自动）。构建失败时旧代码继续服务。
 
 站点与 cell 之间只有少量契约：站点提供文件/存储、构建能力、稳定的 `cell` 调用面、`goHome()` 和启动界面；cell 的可见界面归 cell 自己。页面源码不运行时导入宿主，宿主不导入页面，两端只用 `src/contract.ts` 的类型互认。站点 CSS 不匹配 cell 节点，cell 自带元素基线（`src/ui/base.css`）。站点不导入 cell 代码，也不提供升级通道：模板更新只影响之后新建的 cell，已有 cell 是冻结副本。

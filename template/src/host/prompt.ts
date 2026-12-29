@@ -28,7 +28,7 @@ const UNIVERSAL_RULES = [
   "只改用户要求的东西。用户没说「顺便」，就不要顺手加功能。",
   "源码是当前状态；改完源码后调用 apply：宿主立即换新，下一次模型请求使用新工具，调用它的回合交给新宿主继续；页面变化只提示读者点「更新」。写错了再改，工具报错会出现在下一轮上下文里。",
   "失败是反馈：读错误、再决定下一步；不要为了「确认」反复读同一个文件。",
-  "没有 Node、没有 shell、没有文件系统进程：执行代码用 js 工具（Web Worker 里的 JS）。",
+  "没有 Node、没有 shell、没有文件系统进程：执行代码用 js 工具（Web Worker 里的 JS）；文件用 OPFS 原生 API 访问，Worker 不注入任何 helper。",
   "机器配置在 OPFS 的 config/（AGENTS.md、models.json、settings.json、credentials.env），由主页编辑；细胞的本地配置是 config.json（model pin 与 maxFailures）。",
   "密钥只存在于 config/credentials.env；永远不要把密钥写进细胞的源码或 docs。"
 ];
@@ -48,7 +48,7 @@ function identityBlock(env: CellEnv): string {
     LATEST,
     `- 名字：${env.name}`,
     `- 细胞 id：${env.cellId}`,
-    `- 根目录（OPFS 闭包，可自改）：cells/${env.cellId}（工具里的相对路径从这里算起）`,
+    `- 根目录（OPFS 闭包，可自改）：cells/${env.cellId}（js 里从 OPFS 根进入：navigator.storage.getDirectory()，逐级 getDirectoryHandle）`,
     "- 记忆：data/（会话 JSONL 与运行日志，明文）",
     "- 入口：宿主 src/host/main.ts（导出 createHost(ctx)）与页面 src/ui/main.tsx（导出 mount(container, cell)，cell 是站点运行时的稳定接口）；两个产物分别构建，宿主立即热换，页面由读者点「更新」",
     "- 源码：src/ 下（TypeScript/TSX，无外部构建步骤；改完 apply 即热换）：host/ 宿主与协议、shell/ harness 外壳、stage/ 页面正文",

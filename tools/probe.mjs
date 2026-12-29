@@ -7,7 +7,7 @@
  *     offers an update, the reader clicks it, and the stage re-renders;
  *  2b. changing host code and applying swaps the host immediately so the next
  *     model step sees the new tool and a tool_catalog update;
- *  3. the js tool runs in a Worker, calls write() over the port, persists a file;
+ *  3. the js tool runs in a Worker, uses OPFS directly, persists a file;
  *  4. a broken source fails apply, the old stage keeps rendering;
  *  5. a page reload keeps the cell, its source and its session in OPFS.
  */
@@ -96,6 +96,49 @@ export default function Stage(_props: { cell: unknown }) {
   );
 }
 `;
+
+let currentCellId = "";
+
+function jsWriteFile(path, content) {
+  const parts = path.split("/");
+  const name = parts.pop();
+  const dirs = ["cells", currentCellId, ...parts];
+  const code = [
+    "const root = await navigator.storage.getDirectory();",
+    "let dir = root;",
+    `for (const part of ${JSON.stringify(dirs)}) dir = await dir.getDirectoryHandle(part, { create: true });`,
+    `const handle = await dir.getFileHandle(${JSON.stringify(name)}, { create: true });`,
+    "const writable = await handle.createWritable();",
+    `await writable.write(${JSON.stringify(content)});`,
+    "await writable.close();",
+    'return "ok";'
+  ].join("\n");
+  return { name: "js", args: { code } };
+}
+
+function jsAddProbeTool() {
+  const marker = '  const byName = new Map(tools.map((tool) => [tool.name, tool]));';
+  const injected =
+    '  define("probe_extra", "probe extra tool", { type: "object", additionalProperties: false, properties: {} }, "probe extra", [], async () => ({ text: "probe" }));\n' +
+    marker;
+  const code = [
+    "const root = await navigator.storage.getDirectory();",
+    "let dir = root;",
+    `for (const part of ${JSON.stringify(["cells", currentCellId, "src", "host"])}) dir = await dir.getDirectoryHandle(part);`,
+    'const handle = await dir.getFileHandle("tools.ts");',
+    "const text = await (await handle.getFile()).text();",
+    `const marker = ${JSON.stringify(marker)};`,
+    `const injected = ${JSON.stringify(injected)};`,
+    'if (!text.includes("probe_extra")) {',
+    '  if (!text.includes(marker)) throw new Error("tools marker missing");',
+    "  const writable = await handle.createWritable();",
+    "  await writable.write(text.replace(marker, injected));",
+    "  await writable.close();",
+    "}",
+    'return "ok";'
+  ].join("\n");
+  return { name: "js", args: { code } };
+}
 
 function tarBytes(files) {
   const chunks = [];
@@ -317,7 +360,7 @@ function startModel() {
       return;
     }
     if (text.includes("测试失败上限")) {
-      sse(res, toolCallEvents([{ name: "read", args: { path: "no/such/file.txt" } }]));
+      sse(res, toolCallEvents([{ name: "js", args: { code: 'throw new Error("probe failure");' } }]));
       return;
     }
     if (text.includes("单次停止")) {
@@ -342,7 +385,7 @@ function startModel() {
       sse(
         res,
         toolCallEvents([
-          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_DEPS } },
+          jsWriteFile("src/stage/App.tsx", STAGE_DEPS),
           { name: "apply", args: {} }
         ])
       );
@@ -352,7 +395,7 @@ function startModel() {
       sse(
         res,
         toolCallEvents([
-          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_BAD_TYPES } },
+          jsWriteFile("src/stage/App.tsx", STAGE_BAD_TYPES),
           { name: "verify", args: {} }
         ])
       );
@@ -362,25 +405,15 @@ function startModel() {
       sse(
         res,
         toolCallEvents([
-          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_HELLO } },
+          jsWriteFile("src/stage/App.tsx", STAGE_HELLO),
           { name: "verify", args: {} }
         ])
       );
       return;
     }
     if (text.includes("加一个工具")) {
-      const code = [
-        "const marker = '  const byName = new Map(tools.map((tool) => [tool.name, tool]));';",
-        'const text = await read("src/host/tools.ts");',
-        'if (!text.includes("probe_extra")) {',
-        "  const injected = '  define(\"probe_extra\", \"probe extra tool\", { type: \"object\", additionalProperties: false, properties: {} }, \"probe extra\", [], async () => ({ text: \"probe\" }));\\n' + marker;",
-        '  if (!text.includes(marker)) throw new Error("tools marker missing");',
-        '  await write("src/host/tools.ts", text.replace(marker, injected));',
-        '}',
-        'return "ok";'
-      ].join("\n");
       sse(res, toolCallEvents([
-        { name: "js", args: { code } },
+        jsAddProbeTool(),
         { name: "apply", args: {} }
       ]));
       return;
@@ -389,7 +422,7 @@ function startModel() {
       sse(
         res,
         toolCallEvents([
-          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_AUTO } },
+          jsWriteFile("src/stage/App.tsx", STAGE_AUTO),
           { name: "apply", args: {} }
         ])
       );
@@ -399,17 +432,27 @@ function startModel() {
       sse(
         res,
         toolCallEvents([
-          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_HELLO } },
+          jsWriteFile("src/stage/App.tsx", STAGE_HELLO),
           { name: "apply", args: {} }
         ])
       );
       return;
     }
     if (text.includes("js 写")) {
+      const code = [
+        "const root = await navigator.storage.getDirectory();",
+        "let dir = root;",
+        `for (const part of ${JSON.stringify(["cells", currentCellId, "data"])}) dir = await dir.getDirectoryHandle(part, { create: true });`,
+        'const handle = await dir.getFileHandle("probe.txt", { create: true });',
+        "const writable = await handle.createWritable();",
+        "await writable.write(String(2 + 2));",
+        "await writable.close();",
+        "return JSON.stringify({ read: typeof read, write: typeof write, log: typeof log });"
+      ].join("\n");
       sse(
         res,
         toolCallEvents([
-          { name: "js", args: { code: 'await write("data/probe.txt", String(2 + 2)); log("wrote file"); return "ok";' } }
+          { name: "js", args: { code } }
         ])
       );
       return;
@@ -418,7 +461,7 @@ function startModel() {
       sse(
         res,
         toolCallEvents([
-          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_HELLO } },
+          jsWriteFile("src/stage/App.tsx", STAGE_HELLO),
           { name: "apply", args: {} }
         ])
       );
@@ -428,7 +471,7 @@ function startModel() {
       sse(
         res,
         toolCallEvents([
-          { name: "write", args: { path: "src/stage/App.tsx", content: "export default function Stage() { return <div>broken" } },
+          jsWriteFile("src/stage/App.tsx", "export default function Stage() { return <div>broken"),
           { name: "apply", args: {} }
         ])
       );
@@ -567,6 +610,7 @@ async function main() {
     })()`);
     const createdId = await cdp.evaluate(`window.__softlet.createCell("probe")`);
     assert(typeof createdId === "string" && createdId.length > 0, "createCell returns the new cell id");
+    currentCellId = createdId;
     const creationState = JSON.parse(
       await cdp.evaluate(
         `JSON.stringify({ hash: location.hash, homeHidden: document.getElementById("home").hidden, cellHidden: document.getElementById("cell").hidden })`
@@ -614,6 +658,11 @@ async function main() {
     );
     const cellId = createdId;
     console.log(`  cell id: ${cellId}`);
+    const toolNames = await cdp.evaluate(`JSON.stringify([...window.__webCell.cell.tools.byName.keys()].sort())`);
+    assert(
+      toolNames === JSON.stringify(["apply", "deps", "js", "verify"]),
+      "the cell exposes only js/apply/deps/verify"
+    );
     const hiddenJobs = await cdp.evaluate(`![...document.querySelectorAll(".cell-tab")].some((b) => b.id === "cell-tab-jobs")`);
     assert(hiddenJobs, "the jobs tab is hidden in the browser cell shell");
     const resolved = JSON.parse(
@@ -735,7 +784,11 @@ async function main() {
       })()`
     );
     await waitFor(cdp, "turn 2 settled", "window.__webCell && window.__webCell.cell.running === false");
-    assert(true, "js tool wrote data/probe.txt through the host VFS");
+    assert(true, "js tool wrote data/probe.txt through native OPFS");
+    const noHelpers = await cdp.evaluate(
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "tool/result" && r.data.name === "js" && String(r.data.preview).includes('"read":"undefined"') && String(r.data.preview).includes('"write":"undefined"') && String(r.data.preview).includes('"log":"undefined"')))()`
+    );
+    assert(noHelpers, "the js worker injects no read/write/log helpers");
 
     const moved = await cdp.evaluate(`(async () => {
       const vfs = window.__webCell.cell.vfs;
