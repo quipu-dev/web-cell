@@ -360,6 +360,21 @@ async function main() {
     assert(home.includes("probe"), "home lists the cell");
     assert(home.includes(cellId), "file browser shows the OPFS tree");
 
+    console.log("7. repair restores a missing vendor from the site template");
+    const removed = await cdp.evaluate(`(async () => {
+      const root = await navigator.storage.getDirectory();
+      const cells = await root.getDirectoryHandle("cells");
+      const cell = await cells.getDirectoryHandle(${JSON.stringify(cellId)});
+      await cell.removeEntry("vendor", { recursive: true });
+      return true;
+    })()`);
+    assert(removed === true, "vendor directory removed");
+    const added = await cdp.evaluate(`window.__softlet.repairCell(${JSON.stringify(cellId)})`);
+    assert(added > 0, `repair wrote ${added} files back`);
+    await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
+    await waitFor(cdp, "cell remounts after repair", "!!window.__webCell && !!document.querySelector('.stage')");
+    await waitFor(cdp, "stage after repair", `document.querySelector(".stage").textContent.includes("Hello from the cell")`);
+
     console.log("PASS");
   } catch (error) {
     console.error("PROBE FAILED:", error.message);
