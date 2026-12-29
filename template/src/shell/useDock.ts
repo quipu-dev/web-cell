@@ -12,11 +12,16 @@ import {
 
 const STORAGE_KEY = "cell.ball.v1";
 const DRAG_THRESHOLD = 4;
+const TOUCH_DRAG_THRESHOLD = 8;
 
+/** The visible area, not the layout viewport: on phones the URL bar and the
+ *  soft keyboard shrink visualViewport while innerHeight can lag behind. */
 function viewport(): Viewport {
+  if (typeof window === "undefined") return { width: 1200, height: 800 };
+  const visual = window.visualViewport;
   return {
-    width: typeof window === "undefined" ? 1200 : window.innerWidth,
-    height: typeof window === "undefined" ? 800 : window.innerHeight
+    width: Math.round(visual?.width ?? window.innerWidth),
+    height: Math.round(visual?.height ?? window.innerHeight)
   };
 }
 
@@ -52,6 +57,8 @@ export function useDock(onToggle: () => void): Dock {
   const [dragging, setDragging] = useState(false);
   const start = useRef({ x: 0, y: 0, dx: 0, dy: 0 });
   const moved = useRef(false);
+  const activePointer = useRef<number | undefined>(undefined);
+  const threshold = useRef(DRAG_THRESHOLD);
 
   const save = useCallback((next: DockState): void => {
     try {
@@ -66,12 +73,22 @@ export function useDock(onToggle: () => void): Dock {
       setState((current) => clampDock(current, viewport()));
     };
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("scroll", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("scroll", onResize);
+    };
   }, []);
 
   const onPointerDown = useCallback(
     (event: React.PointerEvent<HTMLButtonElement>): void => {
       if (event.button !== 0) return;
+      // A second finger during a drag must not restart it.
+      if (activePointer.current !== undefined) return;
+      activePointer.current = event.pointerId;
+      threshold.current = event.pointerType === "touch" ? TOUCH_DRAG_THRESHOLD : DRAG_THRESHOLD;
       start.current = {
         x: event.clientX,
         y: event.clientY,
@@ -91,10 +108,10 @@ export function useDock(onToggle: () => void): Dock {
 
   const onPointerMove = useCallback(
     (event: React.PointerEvent<HTMLButtonElement>): void => {
-      if (!dragging) return;
+      if (!dragging || event.pointerId !== activePointer.current) return;
       if (
         Math.hypot(event.clientX - start.current.x, event.clientY - start.current.y) >=
-        DRAG_THRESHOLD
+        threshold.current
       ) {
         moved.current = true;
       }
@@ -111,14 +128,21 @@ export function useDock(onToggle: () => void): Dock {
 
   const onPointerUp = useCallback(
     (event: React.PointerEvent<HTMLButtonElement>): void => {
-      if (!dragging) return;
+      if (!dragging || event.pointerId !== activePointer.current) return;
+      activePointer.current = undefined;
       setDragging(false);
       try {
         event.currentTarget.releasePointerCapture(event.pointerId);
       } catch {
         // ignore
       }
-      if (!moved.current) {
+      // Judge a tap by the release point too: if no move event arrived, a real
+      // drag must still not toggle the panel (and hide the ball on phones).
+      const travelled = Math.hypot(
+        event.clientX - start.current.x,
+        event.clientY - start.current.y
+      );
+      if (!moved.current && travelled < threshold.current) {
         onToggle();
         return;
       }
@@ -131,9 +155,17 @@ export function useDock(onToggle: () => void): Dock {
     [dragging, onToggle, save]
   );
 
+  /** A cancelled touch keeps the ball where it is (clamped), never toggles. */
   const onPointerCancel = useCallback((): void => {
+    if (!dragging || activePointer.current === undefined) return;
+    activePointer.current = undefined;
     setDragging(false);
-  }, []);
+    setState((current) => {
+      const next = clampDock(current, viewport());
+      save(next);
+      return next;
+    });
+  }, [dragging, save]);
 
   const onClick = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>): void => {

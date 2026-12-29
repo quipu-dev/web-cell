@@ -56,6 +56,7 @@ export function FloatingBall({
       onPointerMove={dock.onPointerMove}
       onPointerUp={dock.onPointerUp}
       onPointerCancel={dock.onPointerCancel}
+      onLostPointerCapture={dock.onPointerCancel}
       onClick={dock.onClick}
     >
       <svg className="cell-ball-ring" viewBox="0 0 100 100" aria-hidden>

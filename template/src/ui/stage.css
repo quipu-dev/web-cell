@@ -1,6 +1,6 @@
 * { box-sizing: border-box; }
 
-html, body, #root { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; }
 
 body {
   background: var(--bg);
@@ -14,5 +14,11 @@ body {
   position: absolute;
   inset: 0;
   overflow-y: auto;
-  padding: 40px 24px 72px;
+  padding: 56px 24px 72px;
+}
+
+@media (max-width: 720px) {
+  .stage {
+    padding: 56px 16px calc(88px + env(safe-area-inset-bottom, 0px));
+  }
 }

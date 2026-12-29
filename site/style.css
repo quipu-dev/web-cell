@@ -13,6 +13,11 @@
   box-sizing: border-box;
 }
 
+html,
+body {
+  height: 100%;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -51,8 +56,19 @@ textarea {
 
 #home {
   max-width: 1100px;
+  min-height: 100%;
   margin: 0 auto;
   padding: 20px 16px 60px;
+}
+
+#cell {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+#cell-root {
+  height: 100%;
 }
 
 .top {
@@ -224,8 +240,8 @@ section h2 {
 
 #cell-back {
   position: fixed;
-  left: 10px;
-  top: 10px;
+  left: calc(10px + env(safe-area-inset-left, 0px));
+  top: calc(10px + env(safe-area-inset-top, 0px));
   z-index: 10000;
   opacity: 0.85;
 }
@@ -235,4 +251,55 @@ section h2 {
   font-family: ui-monospace, monospace;
   white-space: pre-wrap;
   color: var(--danger);
+}
+
+@media (max-width: 720px) {
+  #home {
+    padding: 14px 12px 48px;
+  }
+
+  .top h1 {
+    font-size: 16px;
+  }
+
+  .top .hint {
+    flex-basis: 100%;
+    order: 10;
+    margin: 0;
+  }
+
+  button {
+    padding: 8px 12px;
+  }
+
+  .panel label {
+    grid-template-columns: 84px 1fr;
+  }
+
+  input,
+  textarea {
+    font-size: 16px;
+  }
+
+  .cell-card {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .cell-card .id {
+    flex-basis: 100%;
+    order: 5;
+  }
+
+  .files-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .tree {
+    max-height: 220px;
+  }
+
+  .editor textarea {
+    min-height: 220px;
+  }
 }

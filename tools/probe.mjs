@@ -385,6 +385,43 @@ async function main() {
     const listText = await cdp.evaluate(`document.querySelector("#cell-list").textContent`);
     assert(!listText.includes(".creating-"), "hidden temp cells never show in the list");
 
+    console.log("8. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
+    await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
+    await waitFor(cdp, "cell view active again", `document.getElementById("cell").hidden === false && !!document.querySelector(".cell-ball")`);
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await new Promise((r) => setTimeout(r, 400));
+    const mobileLayout = JSON.parse(
+      await cdp.evaluate(
+        `JSON.stringify({ stage: document.querySelector(".stage").getBoundingClientRect().height, viewport: innerHeight, overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth })`
+      )
+    );
+    assert(mobileLayout.stage >= mobileLayout.viewport - 1, "stage fills the mobile viewport");
+    assert(mobileLayout.overflowX === false, "no horizontal overflow on mobile");
+    const ballRect = JSON.parse(await cdp.evaluate(`JSON.stringify(document.querySelector(".cell-ball").getBoundingClientRect())`));
+    const startX = ballRect.x + ballRect.width / 2;
+    const startY = ballRect.y + ballRect.height / 2;
+    const touch = (type, x, y) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
+    await touch("touchStart", startX, startY);
+    for (let i = 1; i <= 8; i += 1) {
+      await touch("touchMove", startX - i * 12, startY - i * 16);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await touch("touchEnd", startX - 96, startY - 128);
+    await new Promise((r) => setTimeout(r, 300));
+    const afterDrag = JSON.parse(
+      await cdp.evaluate(
+        `JSON.stringify({ display: getComputedStyle(document.querySelector(".cell-ball")).display, open: document.querySelector(".cell-ball").dataset.open, rect: document.querySelector(".cell-ball").getBoundingClientRect(), vw: innerWidth, vh: innerHeight })`
+      )
+    );
+    assert(afterDrag.display !== "none", "ball is still visible after a touch drag");
+    assert(afterDrag.open === "false", "a touch drag did not toggle the panel");
+    assert(
+      afterDrag.rect.left >= 0 && afterDrag.rect.top >= 0 && afterDrag.rect.right <= afterDrag.vw && afterDrag.rect.bottom <= afterDrag.vh,
+      "ball stays inside the mobile viewport"
+    );
+
     console.log("PASS");
   } catch (error) {
     console.error("PROBE FAILED:", error.message);
