@@ -27,7 +27,7 @@ export type ToolRow = {
 
 export type ContextRow = {
   kind: "context";
-  /** What the reader sees folded: "上下文装载", "项目约定已更新", "后台任务已结束". */
+  /** What the reader sees folded: "上下文装载", "项目约定已更新". */
   title: string;
   /** Which version of the block this is; a turn made only of loads is its own thing. */
   mode: "load" | "update" | "event";
@@ -114,17 +114,10 @@ export function answersOfTurn(turn: Turn | undefined): AnswerBlock[] {
 const LIVE_OUTPUT_CHARS = 4_000;
 
 /**
- * What a call that never reported back says. Mirrors the wording the host
- * writes for a turn that was cut off (`packages/cell-host/src/turn.ts`).
+ * What a call that never reported back says, matching the host's wording for a
+ * turn that was cut off.
  */
 const INTERRUPTED_RESULT = "（这次工具调用没有结果：回合在执行中被中断。它可能已经生效，也可能没有。）";
-
-const TOOL_TITLES: Record<string, string> = {
-  read: "读取",
-  write: "写入",
-  edit: "编辑",
-  shell: "命令"
-};
 
 /** Model reasoning may carry a `<signature>` block; it never reaches the UI. */
 export function reasoningText(text: string): string {
@@ -136,11 +129,6 @@ export function reasoningText(text: string): string {
   let start = end + closing.length;
   while (start < text.length && (text[start] === "\n" || text[start] === "\r")) start += 1;
   return text.slice(start);
-}
-
-export function firstLine(text: string): string {
-  const newline = text.indexOf("\n");
-  return newline === -1 ? text : text.slice(0, newline);
 }
 
 /** The first line that actually has words, skipping leading blank lines. */
@@ -180,60 +168,15 @@ export function thinkingSummary(text: string, running: boolean): string {
   return source.replaceAll("**", "").trim();
 }
 
-/** A shell result that left a process running: the model got this as its tool result. */
-export type BackgroundReceipt = { jobId: string; pid?: number; tail?: string };
-
-/**
- * Tool results are JSON strings. A receipt is recognised by its `background`
- * flag; parsing only happens when that flag is present, so large ordinary
- * results never pay for a JSON.parse on every render.
- */
-export function backgroundReceiptOf(preview: string | undefined): BackgroundReceipt | undefined {
-  if (preview === undefined || !preview.includes('"background":true')) return undefined;
-  try {
-    const value = JSON.parse(preview) as { background?: unknown; jobId?: unknown; pid?: unknown; tail?: unknown };
-    if (value.background !== true || typeof value.jobId !== "string" || value.jobId === "") return undefined;
-    return {
-      jobId: value.jobId,
-      ...(typeof value.pid === "number" ? { pid: value.pid } : {}),
-      ...(typeof value.tail === "string" ? { tail: value.tail } : {})
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-export function toolTitle(name: string): string {
-  return TOOL_TITLES[name] ?? name;
-}
-
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
-
 /** One line of what a tool call was about; the body has the rest. */
-export function toolSummary(name: string, args: unknown): string {
+export function toolSummary(_name: string, args: unknown): string {
   const record = asRecord(args);
-  switch (name) {
-    case "read":
-      return asString(record.path) ?? ".";
-    case "write":
-      return asString(record.path) ?? "?";
-    case "edit":
-      return asString(record.path) ?? "?";
-    case "shell": {
-      const command = asString(record.command) ?? "";
-      return firstLine(command).slice(0, 60);
-    }
-    default: {
-      const first = Object.values(record)[0];
-      return typeof first === "string" ? first.slice(0, 60) : "";
-    }
-  }
+  const first = Object.values(record)[0];
+  return typeof first === "string" ? first.slice(0, 60) : "";
 }
 
 export function formatDuration(ms: number): string | undefined {
@@ -383,7 +326,7 @@ function piecesOf(body: Item[], running: boolean): TurnPiece[] {
     if (item.phase === "output") {
       // Live output belongs to the call that is still open: its own when the
       // record says which, else the one that started most recently. Only the
-      // tail is kept: the full stream is in the spill file or the job log.
+      // tail is kept: the full stream is in the spill file.
       const at = openCallFor(pieces, open, item.toolCallId) ?? open.at(-1);
       const row = at === undefined ? undefined : toolRowAt(pieces, at);
       if (row !== undefined) row.output = `${row.output ?? ""}${item.text}`.slice(-LIVE_OUTPUT_CHARS);
@@ -623,7 +566,7 @@ export function turnLabelEntries(turn: Turn): TurnLabelPart[] {
     turn.startedAt === undefined || turn.endedAt === undefined ? undefined : formatDuration(Math.max(0, turn.endedAt - turn.startedAt));
   if (duration !== undefined && turn.status !== "running") parts.push({ text: duration, kind: "duration" });
   if (turn.steps > 0) parts.push({ text: `${turn.steps} 步`, kind: "steps" });
-  if (turn.tools.length > 0) parts.push({ text: `${turn.tools.map(toolTitle).join("、")}`, kind: "tools" });
+  if (turn.tools.length > 0) parts.push({ text: `${turn.tools.join("、")}`, kind: "tools" });
   return parts;
 }
 

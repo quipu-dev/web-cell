@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SessionSummary } from "../types.js";
 import { writeClipboard } from "../clipboard.js";
-import { filterSessions, unreadableNotice } from "../sessions.js";
+import { filterSessions } from "../sessions.js";
 
 const COPY_LABEL = { idle: "复制会话 ID", copied: "已复制", failed: "复制失败" } as const;
 
@@ -113,7 +113,6 @@ export function Sessions(props: {
   };
 
   const shown = filterSessions(props.sessions, query);
-  const notice = unreadableNotice(props.sessions);
 
   return (
     <div className="sessions">
@@ -134,11 +133,6 @@ export function Sessions(props: {
           aria-label="搜索会话"
         />
       </div>
-      {notice === undefined ? null : (
-        <p className="sessions-note" role="status">
-          {notice}
-        </p>
-      )}
       {error === undefined ? null : (
         <p className="sessions-note" role="alert">
           {error}
@@ -148,45 +142,21 @@ export function Sessions(props: {
       <ul className="sessions-list">
         {shown.map((session) => {
           const expanded = menu?.id === session.id;
-          const readable = session.state === "ok" || session.state === "invalid-records";
           const stamp = session.updatedAt ?? session.createdAt;
           return (
             <li
               key={session.id}
               className={session.id === props.current ? "on" : ""}
-              data-state={session.state}
               data-running={session.running === true || undefined}
             >
-              <button
-                className="pick"
-                disabled={!readable}
-                title={
-                  readable
-                    ? session.state === "invalid-records"
-                      ? "这个会话里有本格式不允许的记录类型，只能查看"
-                      : undefined
-                    : "本版本不认识这个会话的格式，未打开"
-                }
-                onClick={() => void props.onSelect(session.id)}
-              >
+              <button className="pick" onClick={() => void props.onSelect(session.id)}>
                 <strong>
                   {session.running === true ? (
                     <span className="session-run-dot" role="img" aria-label="正在运行" title="正在运行" />
                   ) : null}
                   {session.title ?? session.id}
                 </strong>
-                {readable ? (
-                  <span>
-                    {stamp === undefined ? "" : `最后更新 ${formatStamp(stamp)}`}
-                    {session.state === "invalid-records"
-                      ? ` · 词表外记录 ${(session.unknownTypes ?? []).join("、")} · 只能查看`
-                      : ""}
-                  </span>
-                ) : (
-                  <span className="session-format">
-                    {session.state === "unreadable-format" ? `格式 ${session.format ?? "未知"}` : "文件头读不了"} · 本版本读不了
-                  </span>
-                )}
+                <span>{stamp === undefined ? "" : `最后更新 ${formatStamp(stamp)}`}</span>
               </button>
               <div className="row-actions" ref={expanded ? actionsRef : undefined}>
                 <button
@@ -289,7 +259,6 @@ export function Sessions(props: {
                         <button
                           type="button"
                           className="session-menu-item"
-                          disabled={!readable}
                           onClick={() => {
                             setDraft(session.title ?? "");
                             open({ id: session.id, step: "rename" });

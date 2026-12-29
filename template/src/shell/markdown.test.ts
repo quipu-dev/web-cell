@@ -35,11 +35,10 @@ describe("answer markdown", () => {
     expect(out).not.toContain("onerror=\"alert");
   });
 
-  it("renders only cell-hosted markdown images", () => {
+  it("keeps markdown images as their alt text", () => {
     const local = html("![图](/api/attachment/sha256:abc)");
-    expect(local).toContain("<img");
-    expect(local).toContain('src="/api/attachment/sha256:abc"');
-    expect(local).toContain('loading="lazy"');
+    expect(local).not.toContain("<img");
+    expect(local).toContain("图");
     const remote = html("![remote](https://tracker.example/pixel.png)");
     expect(remote).not.toContain("<img");
     expect(remote).toContain("remote");

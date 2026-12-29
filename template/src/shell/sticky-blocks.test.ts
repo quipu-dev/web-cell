@@ -58,7 +58,6 @@ describe("pinned block headers", () => {
   it("joins title and summary with a dot, without a column rule to misalign", () => {
     expect(declarations(".row-sep")).toEqual(expect.arrayContaining(["flex: none", "color: var(--muted)"]));
     expect(declarations(".row-summary").some((line) => line.startsWith("border-left"))).toBe(false);
-    expect(declarations(".row-background")).toContain("margin: 0 0 6px 20px");
   });
 
   it("leaves no inset above a pinned header for text to show through", () => {

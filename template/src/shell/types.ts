@@ -1,7 +1,7 @@
 /**
  * The view model the shell renders. It is the shell's public interface: the
- * page maps HTTP payloads onto these shapes, so the shell never imports the
- * page's transport (`api.ts`) and the two packages keep a one-way dependency.
+ * page maps host data onto these shapes, so the shell never imports the page's
+ * host or transport and the two keep a one-way dependency.
  */
 
 /** The document theme. The page owns the state; the shell renders the control. */
@@ -82,110 +82,31 @@ export type Config = {
   error?: string;
   /** Failed observations before a turn stops; `"off"` disables the stop. */
   maxFailures?: number | "off";
-  /** The port pinned in `agent.json`, when one is. */
-  port?: number;
-  /** Port this process is listening on right now. */
-  actualPort?: number;
   /** Context capacity of the active model, when this cell declares one. */
   contextWindow?: number;
   revision?: number;
 };
 
-export type SessionState = "ok" | "unreadable-format" | "unreadable-header" | "invalid-records";
-
 export type SessionSummary = {
   id: string;
-  /**
-   * `ok` and `invalid-records` can be opened; the latter read-only, because its
-   * log holds a record type its format does not allow.
-   */
-  state: SessionState;
-  /** The format id from the header, when the header was readable at all. */
-  format?: string;
   title?: string;
   createdAt?: number;
   /** When the log last moved; the list is ordered by this, newest first. */
   updatedAt?: number;
   records?: number;
-  /** Record types outside the session format's vocabulary; present for `invalid-records`. */
-  unknownTypes?: string[];
   running?: boolean;
 };
 
-export type JobStatus = "running" | "stopping" | "exited" | "stopped" | "failed";
-export type JobOrigin = "job" | "shell";
-
-/** One host-owned background process, as the page sees it. */
-export type JobSummary = {
-  id: string;
-  command: string;
-  /** A name the model gave the task; the row falls back to the command. */
-  label?: string;
-  origin: JobOrigin;
-  sessionId: string;
-  turnId?: string;
-  status: JobStatus;
-  pid: number | null;
-  startedAt: number;
-  endedAt?: number;
-  exitCode?: number;
-  signal?: string | null;
-  bytes: number;
-};
-
-export type JobsSnapshot = {
-  /** How long a shell may hold the turn before it becomes a job here. */
-  foregroundSeconds: number;
-  jobs: JobSummary[];
-};
-
-export type JobOutput = {
-  offset: number;
-  next: number;
-  bytes: number;
-  text: string;
-  truncated: boolean;
-};
-
 /** A picture stored in the cell, addressed by content. */
-export type ToolImage =
-  | { id: string; mediaType: string; width?: number; height?: number; url?: string }
-  | { path: string; mime: string; url?: string };
+export type ToolImage = { id: string; mediaType: string; width?: number; height?: number; url?: string };
 
 /**
- * Where the browser loads a picture from. A host that has no HTTP routes (the
- * in-browser cell) fills `url` with a data URL; the HTTP host leaves it out and
- * the request addresses the attachment store by id or path.
+ * Where the browser loads a picture from. The host fills `url` with a data URL;
+ * an image the attachment store could not read has no source.
  */
 export function imageSource(image: ToolImage): string {
-  if (image.url !== undefined) return image.url;
-  return "id" in image
-    ? `/api/attachment/${encodeURIComponent(image.id)}`
-    : `/api/raw?path=${encodeURIComponent(image.path)}`;
+  return image.url ?? "";
 }
-
-/**
- * A sentence the reader typed while a turn was running.
- *
- * It is shown as an ordinary user bubble under the transcript, but it is not
- * part of it yet: the 202 only confirms delivery. It becomes a row (and a
- * process boundary) when the host reports a request carried it.
- */
-export type OutboxItem = {
-  id: string;
-  text: string;
-  images?: ToolImage[];
-  /** The session that owns this waiting sentence. */
-  sessionId?: string;
-  /**
-   * sending: the request is in flight; waiting: delivered, no model request has
-   * carried it yet; failed: refused; unconfirmed: no answer.
-   */
-  state: "sending" | "waiting" | "failed" | "unconfirmed";
-  /** The log position a delivered sentence landed at, once the host confirmed it. */
-  seq?: number;
-  time?: number;
-};
 
 /** One model call's provider-reported usage; every bucket is optional. */
 export type UsageNumbers = {

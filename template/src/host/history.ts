@@ -36,8 +36,7 @@ function imageListOf(value: unknown): ToolImage[] | undefined {
 const BLOCK_LABELS: Record<string, string> = {
   cell_identity: "细胞身份",
   project_instructions: "项目约定",
-  tool_catalog: "工具目录",
-  job: "后台任务"
+  tool_catalog: "工具目录"
 };
 
 export function blockLabel(name: string): string {

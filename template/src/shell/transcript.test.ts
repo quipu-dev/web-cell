@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "./types.js";
-import { answersOfTurn, backgroundReceiptOf, formatDuration, formatElapsed, groupTurns, latestCompletedParagraphFirstLine, placeContextRow, reasoningText, rowsOfTurn, saidsOfTurn, thinkingSummary, toolSummary, turnLabel, turnLabelEntries, turnLabelParts } from "./transcript.js";
+import { answersOfTurn, formatDuration, formatElapsed, groupTurns, latestCompletedParagraphFirstLine, placeContextRow, reasoningText, rowsOfTurn, saidsOfTurn, thinkingSummary, toolSummary, turnLabel, turnLabelEntries, turnLabelParts } from "./transcript.js";
 
 describe("reasoning text", () => {
   it("drops the signature block the model may prefix", () => {
@@ -33,10 +33,9 @@ describe("thinking summary", () => {
 
 describe("tool summary", () => {
   it("names what the call was about", () => {
-    expect(toolSummary("read", { path: "packages/cell-host/src/main.ts" })).toBe("packages/cell-host/src/main.ts");
-    expect(toolSummary("write", { path: "packages/index.html", content: "x" })).toBe("packages/index.html");
-    expect(toolSummary("edit", { path: "AGENTS.md" })).toBe("AGENTS.md");
-    expect(toolSummary("shell", { command: "ls -la\npwd" })).toBe("ls -la");
+    expect(toolSummary("js", { code: "return 1" })).toBe("return 1");
+    expect(toolSummary("deps", { add: "react" })).toBe("react");
+    expect(toolSummary("apply", {})).toBe("");
   });
 });
 
@@ -44,11 +43,11 @@ describe("turns", () => {
   const items: Item[] = [
     { kind: "user", text: "加个 ping", time: 1000 },
     { kind: "thinking", text: "先看看结构", time: 1100 },
-    { kind: "tool", phase: "call", name: "read", arguments: { path: "agent.json" }, time: 1200 },
-    { kind: "tool", phase: "result", name: "read", ok: true, preview: "{}", time: 1300 },
+    { kind: "tool", phase: "call", name: "js", arguments: { path: "agent.json" }, time: 1200 },
+    { kind: "tool", phase: "result", name: "js", ok: true, preview: "{}", time: 1300 },
     { kind: "assistant", text: "中间说明", time: 1400 },
-    { kind: "tool", phase: "call", name: "write", arguments: { path: "tools/ping.ts" }, time: 1500 },
-    { kind: "tool", phase: "result", name: "write", ok: true, preview: "ok", time: 1600 },
+    { kind: "tool", phase: "call", name: "apply", arguments: { path: "tools/ping.ts" }, time: 1500 },
+    { kind: "tool", phase: "result", name: "apply", ok: true, preview: "ok", time: 1600 },
     { kind: "assistant", text: "做好了", time: 2000 },
     // A usage sample belongs to the footer, not to a turn: it must not leak
     // into the rows or the answer.
@@ -71,7 +70,7 @@ describe("turns", () => {
       )
     ).toEqual(["row:thinking", "row:tool", "answer", "row:tool", "answer"]);
     expect(turn?.steps).toBe(2);
-    expect(turn?.tools).toEqual(["read", "write"]);
+    expect(turn?.tools).toEqual(["js", "apply"]);
     expect(turn?.status).toBe("done");
   });
 
@@ -102,8 +101,8 @@ describe("turns", () => {
     const [turn] = groupTurns(
       [
         { kind: "user", text: "第一条 adr 是什么？", time: 1000 },
-        { kind: "tool", phase: "call", name: "shell", arguments: { command: "ls docs/adr" }, toolCallId: "c1", time: 1100 },
-        { kind: "tool", phase: "result", name: "shell", ok: true, preview: "{}", toolCallId: "c1", time: 1200 },
+        { kind: "tool", phase: "call", name: "js", arguments: { command: "ls docs/adr" }, toolCallId: "c1", time: 1100 },
+        { kind: "tool", phase: "result", name: "js", ok: true, preview: "{}", toolCallId: "c1", time: 1200 },
         // Delivered while the model was already writing: no request carried it.
         { kind: "user", text: "简单一点", steered: true, read: false, time: 1300 },
         { kind: "assistant", text: "第一条是 ADR-5YTW36PZ…", time: 1400 }
@@ -122,8 +121,8 @@ describe("turns", () => {
     const [turn] = groupTurns(
       [
         { kind: "user", text: "第一条 adr 是什么？", time: 1000 },
-        { kind: "tool", phase: "call", name: "shell", arguments: { command: "ls docs/adr" }, toolCallId: "c1", time: 1100 },
-        { kind: "tool", phase: "result", name: "shell", ok: true, preview: "{}", toolCallId: "c1", time: 1200 },
+        { kind: "tool", phase: "call", name: "js", arguments: { command: "ls docs/adr" }, toolCallId: "c1", time: 1100 },
+        { kind: "tool", phase: "result", name: "js", ok: true, preview: "{}", toolCallId: "c1", time: 1200 },
         { kind: "user", text: "简单一点", steered: true, read: true, time: 1300 },
         { kind: "assistant", text: "第一条是 ADR-5YTW36PZ…", time: 1400 }
       ],
@@ -236,22 +235,22 @@ describe("turns", () => {
     const [turn] = groupTurns(
       [
         { kind: "user", text: "跑一下", time: 1000 },
-        { kind: "tool", phase: "call", name: "shell", arguments: { command: "ls" }, time: 1100 },
-        { kind: "tool", phase: "output", name: "shell", text: "a\n", time: 1200 },
-        { kind: "tool", phase: "output", name: "shell", text: "b\n", time: 1300 },
-        { kind: "tool", phase: "result", name: "shell", ok: true, preview: "a\nb", time: 1400 }
+        { kind: "tool", phase: "call", name: "js", arguments: { command: "ls" }, time: 1100 },
+        { kind: "tool", phase: "output", name: "js", text: "a\n", time: 1200 },
+        { kind: "tool", phase: "output", name: "js", text: "b\n", time: 1300 },
+        { kind: "tool", phase: "result", name: "js", ok: true, preview: "a\nb", time: 1400 }
       ],
       false
     );
     const tool = rowsOfTurn(turn).find((row): row is Extract<typeof row, { kind: "tool" }> => row.kind === "tool");
-    expect(tool).toMatchObject({ name: "shell", output: "a\nb\n", ok: true, preview: "a\nb" });
+    expect(tool).toMatchObject({ name: "js", output: "a\nb\n", ok: true, preview: "a\nb" });
   });
 
   it("pairs a call with its result", () => {
     const [turn] = groupTurns(items, false);
     const tools = rowsOfTurn(turn).filter((row) => row.kind === "tool");
-    expect(tools[0]).toMatchObject({ name: "read", ok: true, preview: "{}" });
-    expect(tools[1]).toMatchObject({ name: "write", ok: true, preview: "ok" });
+    expect(tools[0]).toMatchObject({ name: "js", ok: true, preview: "{}" });
+    expect(tools[1]).toMatchObject({ name: "apply", ok: true, preview: "ok" });
   });
 
   it("pairs a parallel batch by id, one row per call", () => {
@@ -259,17 +258,17 @@ describe("turns", () => {
     const [turn] = groupTurns(
       [
         { kind: "user", text: "查两处", time: 1000 },
-        { kind: "tool", phase: "call", toolCallId: "a1", name: "shell", arguments: { command: "grep -n class" }, time: 1100 },
-        { kind: "tool", phase: "call", toolCallId: "a2", name: "shell", arguments: { command: "sed -n 500,560p" }, time: 1100 },
-        { kind: "tool", phase: "result", toolCallId: "a1", name: "shell", ok: true, preview: "84:function sessionOf", time: 1200 },
-        { kind: "tool", phase: "result", toolCallId: "a2", name: "shell", ok: true, preview: "const message = error", time: 1300 }
+        { kind: "tool", phase: "call", toolCallId: "a1", name: "js", arguments: { command: "grep -n class" }, time: 1100 },
+        { kind: "tool", phase: "call", toolCallId: "a2", name: "js", arguments: { command: "sed -n 500,560p" }, time: 1100 },
+        { kind: "tool", phase: "result", toolCallId: "a1", name: "js", ok: true, preview: "84:function sessionOf", time: 1200 },
+        { kind: "tool", phase: "result", toolCallId: "a2", name: "js", ok: true, preview: "const message = error", time: 1300 }
       ],
       false
     );
     const tools = rowsOfTurn(turn).filter((row) => row.kind === "tool");
     expect(tools).toHaveLength(2);
-    expect(tools[0]).toMatchObject({ name: "shell", summary: "grep -n class", ok: true, preview: "84:function sessionOf" });
-    expect(tools[1]).toMatchObject({ name: "shell", summary: "sed -n 500,560p", ok: true, preview: "const message = error" });
+    expect(tools[0]).toMatchObject({ name: "js", summary: "grep -n class", ok: true, preview: "84:function sessionOf" });
+    expect(tools[1]).toMatchObject({ name: "js", summary: "sed -n 500,560p", ok: true, preview: "const message = error" });
   });
 
   it("pairs an id-less batch in dispatch order instead of stacking rows", () => {
@@ -277,10 +276,10 @@ describe("turns", () => {
     const [turn] = groupTurns(
       [
         { kind: "user", text: "查两处", time: 1000 },
-        { kind: "tool", phase: "call", name: "shell", arguments: { command: "grep -n class" }, time: 1100 },
-        { kind: "tool", phase: "call", name: "shell", arguments: { command: "sed -n 500,560p" }, time: 1100 },
-        { kind: "tool", phase: "result", name: "shell", ok: true, preview: "84:", time: 1200 },
-        { kind: "tool", phase: "result", name: "shell", ok: true, preview: "const", time: 1300 }
+        { kind: "tool", phase: "call", name: "js", arguments: { command: "grep -n class" }, time: 1100 },
+        { kind: "tool", phase: "call", name: "js", arguments: { command: "sed -n 500,560p" }, time: 1100 },
+        { kind: "tool", phase: "result", name: "js", ok: true, preview: "84:", time: 1200 },
+        { kind: "tool", phase: "result", name: "js", ok: true, preview: "const", time: 1300 }
       ],
       false
     );
@@ -294,7 +293,7 @@ describe("turns", () => {
     const [turn] = groupTurns(
       [
         { kind: "user", text: "跑一下", time: 1000 },
-        { kind: "tool", phase: "call", toolCallId: "a1", name: "shell", arguments: { command: "sleep 99" }, time: 1100 }
+        { kind: "tool", phase: "call", toolCallId: "a1", name: "js", arguments: { command: "sleep 99" }, time: 1100 }
       ],
       true
     );
@@ -308,7 +307,7 @@ describe("turns", () => {
     const [turn] = groupTurns(
       [
         { kind: "user", text: "重启一下", time: 1000 },
-        { kind: "tool", phase: "call", toolCallId: "a1", name: "shell", arguments: { command: "curl /api/restart" }, time: 1100 }
+        { kind: "tool", phase: "call", toolCallId: "a1", name: "js", arguments: { command: "curl /api/restart" }, time: 1100 }
       ],
       false
     );
@@ -401,7 +400,7 @@ describe("turns", () => {
     const items: Item[] = [
       { kind: "turn", event: "start", time: 1000 },
       { kind: "user", text: "跑一下", time: 1000 },
-      { kind: "tool", phase: "call", name: "shell", arguments: { command: "sleep 99" }, time: 1100 }
+      { kind: "tool", phase: "call", name: "js", arguments: { command: "sleep 99" }, time: 1100 }
     ];
     const [idle] = groupTurns(items, false);
     expect(idle?.status).toBe("pending");
@@ -433,20 +432,6 @@ describe("duration", () => {
   });
 });
 
-describe("background receipts", () => {
-  it("recognises a shell result that left a job running", () => {
-    const receipt = backgroundReceiptOf('{"background":true,"jobId":"job-abc-1","pid":42,"tail":"x"}');
-    expect(receipt).toEqual({ jobId: "job-abc-1", pid: 42, tail: "x" });
-  });
-
-  it("ignores ordinary results and malformed receipts", () => {
-    expect(backgroundReceiptOf('{"exitCode":0,"stdout":"ok"}')).toBeUndefined();
-    expect(backgroundReceiptOf('{"background":true}')).toBeUndefined();
-    expect(backgroundReceiptOf('{"background":true,"jobId":')).toBeUndefined();
-    expect(backgroundReceiptOf(undefined)).toBeUndefined();
-  });
-});
-
 describe("turn label parts", () => {
   it("keeps each fact separate so the view draws separators as layout", () => {
     const turn = {
@@ -455,12 +440,12 @@ describe("turn label parts", () => {
       startedAt: 0,
       endedAt: 4_000,
       steps: 2,
-      tools: ["read"],
+      tools: ["js"],
       pieces: [],
       unread: []
     };
     const parts = turnLabelParts(turn as never);
-    expect(parts).toEqual(["已完成", "4.0s", "2 步", "读取"]);
+    expect(parts).toEqual(["已完成", "4.0s", "2 步", "js"]);
     expect(parts.join(" | ")).not.toContain(" · ");
   });
 
@@ -471,7 +456,7 @@ describe("turn label parts", () => {
       startedAt: 0,
       endedAt: 4_000,
       steps: 96,
-      tools: ["shell", "edit", "write"],
+      tools: ["js", "deps", "apply"],
       pieces: [],
       unread: []
     };
@@ -479,7 +464,7 @@ describe("turn label parts", () => {
       { text: "已完成", kind: "state" },
       { text: "4.0s", kind: "duration" },
       { text: "96 步", kind: "steps" },
-      { text: "命令、编辑、写入", kind: "tools" }
+      { text: "js、deps、apply", kind: "tools" }
     ]);
   });
 });

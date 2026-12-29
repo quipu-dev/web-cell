@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Item, OutboxItem, ToolImage } from "../types.js";
+import type { Item, ToolImage } from "../types.js";
 import { imageSource } from "../types.js";
 import { groupTurns } from "../transcript.js";
 import { usePersistentState } from "../hooks/usePersistentState.js";
@@ -22,14 +22,6 @@ function writePosition(key: string, value: string): void {
   }
 }
 
-/** What a waiting sentence is waiting for. */
-const OUTBOX_TAG: Record<OutboxItem["state"], string> = {
-  sending: "插话中",
-  waiting: "等待模型读到",
-  failed: "未送达",
-  unconfirmed: "未确认"
-};
-
 export function Chat(props: {
   sessionId: string;
   items: Item[];
@@ -47,16 +39,6 @@ export function Chat(props: {
   onCancelTool?: (toolCallId: string) => void;
   /** Continue the stopped turn the reader is looking at. */
   onResume: () => void;
-  /**
-   * Sentences typed mid-turn that no model request has carried yet. They are
-   * ordinary user bubbles stacked under the transcript; a request carrying one
-   * turns it into a row and splits the process area.
-   */
-  outbox?: OutboxItem[];
-  /** Deliver one of them again. */
-  onRetry?: (id: string) => void;
-  /** Reveal a background job in the jobs tab. */
-  onOpenJob?: (id: string) => void;
 }) {
   const [draft, setDraft] = usePersistentState(`cell.draft.${props.sessionId}`, "");
   const scrollKey = `cell.chat.scroll.${props.sessionId}`;
@@ -153,7 +135,7 @@ export function Chat(props: {
     if (grew) setUnseen(true);
     // A sentence waiting for its 202 is part of what the reader is watching: it
     // appears under the transcript, so it counts as growth like new output.
-  }, [props.items, props.streaming, props.active, props.outbox, scrollTo]);
+  }, [props.items, props.streaming, props.active, scrollTo]);
 
   // The composer grows with a multi-line draft, up to a share of the screen;
   // beyond that it scrolls inside. A reader already at the bottom stays there
@@ -281,28 +263,9 @@ export function Chat(props: {
               working={working && index === turns.length - 1}
               resumable={!busy && index === turns.length - 1 && turn.status === "stopped"}
               onResume={props.onResume}
-              onOpenJob={props.onOpenJob}
               {...(props.onCancelTool === undefined ? {} : { onCancelTool: props.onCancelTool })}
             />
           ))}
-          {(props.outbox ?? []).map((entry, index) => {
-            const last = index === (props.outbox ?? []).length - 1;
-            return (
-              <div className="outbox" key={entry.id}>
-                <div className="msg user">
-                  <div className="msg-tag" data-state={entry.state}>
-                    {OUTBOX_TAG[entry.state]}
-                  </div>
-                  <span>{entry.text}</span>
-                </div>
-                {(entry.state === "failed" || entry.state === "unconfirmed") && last && props.onRetry !== undefined ? (
-                  <button type="button" className="outbox-retry" onClick={() => props.onRetry?.(entry.id)}>
-                    重发
-                  </button>
-                ) : null}
-              </div>
-            );
-          })}
           {props.streaming ? <div className="thinking-dot">···</div> : null}
         </div>
         {unseen ? (
@@ -316,7 +279,7 @@ export function Chat(props: {
       {attached ? (
         <div className="composer-attachments">
           {pending.map((image) => (
-            <span className="composer-image" key={"id" in image ? image.id : image.path}>
+            <span className="composer-image" key={image.id}>
               <img src={imageSource(image)} alt="待发送的图片" />
               <button
                 type="button"

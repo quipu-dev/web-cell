@@ -30,8 +30,7 @@ import type { Catalog, Config, Item, SessionSummary, ToolImage } from "../shell/
 const BLOCK_LABELS: Record<string, string> = {
   cell_identity: "细胞身份",
   project_instructions: "项目约定",
-  tool_catalog: "工具目录",
-  job: "后台任务"
+  tool_catalog: "工具目录"
 };
 
 function blockLabel(name: string): string {
@@ -166,10 +165,6 @@ export class Cell {
   async #withUrls(images: ToolImage[]): Promise<ToolImage[]> {
     const out: ToolImage[] = [];
     for (const image of images) {
-      if (!("id" in image)) {
-        out.push(image);
-        continue;
-      }
       const url = await this.attachments.dataUrl(image.id);
       out.push(url === "" ? image : { ...image, url });
     }
@@ -701,7 +696,6 @@ export class Cell {
     const list = await this.sessions.list();
     return list.map((session) => ({
       id: session.id,
-      state: "ok" as const,
       title: session.title,
       updatedAt: session.updatedAt,
       records: session.records,

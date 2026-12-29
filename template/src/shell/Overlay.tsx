@@ -2,12 +2,11 @@ import { useLayoutEffect, useRef } from "react";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 import type { HostStatus } from "./host-status.js";
 
-export type ShellTab = "chat" | "sessions" | "jobs" | "settings";
+export type ShellTab = "chat" | "sessions" | "settings";
 
 const TABS: { id: ShellTab; label: string }[] = [
   { id: "chat", label: "对话" },
   { id: "sessions", label: "会话" },
-  { id: "jobs", label: "任务" },
   { id: "settings", label: "设置" }
 ];
 
@@ -18,12 +17,9 @@ export function Overlay({
   onClose,
   style,
   status,
-  showJobs = true,
   onStatusAction,
   chat,
   sessions,
-  jobs,
-  jobsRunning,
   settings,
   usage
 }: {
@@ -36,11 +32,6 @@ export function Overlay({
   onStatusAction: () => void;
   chat: ReactNode;
   sessions: ReactNode;
-  jobs: ReactNode;
-  /** Drives the tab badge; changes do not remount the pane. */
-  jobsRunning: number;
-  /** Hide the jobs tab when the host has no background tasks. */
-  showJobs?: boolean;
   settings: ReactNode;
   /** The panel footer: always visible, independent of the active tab. */
   usage: ReactNode;
@@ -62,8 +53,6 @@ export function Overlay({
     openedAt.current = now;
     freshUntil.current = now + 1500;
   }, [open]);
-
-  const tabs = showJobs ? TABS : TABS.filter((entry) => entry.id !== "jobs");
 
   const swallowFresh = (event: MouseEvent<HTMLElement>): void => {
     if (performance.now() >= freshUntil.current) return;
@@ -92,7 +81,7 @@ export function Overlay({
     >
       <div className="cell-panel-head">
         <div className="cell-tabs" role="tablist" aria-label="浮层页面">
-          {tabs.map((entry) => (
+          {TABS.map((entry) => (
             <button
               key={entry.id}
               type="button"
@@ -102,19 +91,9 @@ export function Overlay({
               data-active={tab === entry.id}
               aria-selected={tab === entry.id}
               aria-controls={`cell-pane-${entry.id}`}
-              aria-label={
-                entry.id === "jobs"
-                  ? `后台任务${jobsRunning > 0 ? `，${jobsRunning} 个进行中` : ""}`
-                  : undefined
-              }
               onClick={() => onTab(entry.id)}
             >
               {entry.label}
-              {entry.id === "jobs" && jobsRunning > 0 ? (
-                <span className="cell-tab-count" aria-hidden>
-                  {jobsRunning > 9 ? "9+" : jobsRunning}
-                </span>
-              ) : null}
             </button>
           ))}
         </div>
@@ -128,7 +107,7 @@ export function Overlay({
           <span>{status.text}</span>
           {status.action === undefined ? null : (
             <button type="button" className="cell-button" onClick={onStatusAction}>
-              {status.action === "reload" ? "刷新" : "更新"}
+              更新
             </button>
           )}
         </div>
@@ -152,15 +131,6 @@ export function Overlay({
           hidden={tab !== "sessions"}
         >
           {sessions}
-        </section>
-        <section
-          id="cell-pane-jobs"
-          role="tabpanel"
-          aria-labelledby="cell-tab-jobs"
-          className="cell-pane"
-          hidden={tab !== "jobs"}
-        >
-          {jobs}
         </section>
         <section
           id="cell-pane-settings"

@@ -21,7 +21,7 @@
 - `src/host/`：宿主（OPFS 存储、会话、上下文块、模型请求、工具、apply；入口 `main.ts`）。
 - `src/ui/`：页面胶水（App、实时事件归并、页面换代入口、主题、元素基线、tokens；入口 `main.tsx`）。
 - `src/contract.ts`：宿主与页面共享的稳定接口类型与事件形状，不实现任何逻辑。
-- `src/shell/`：对话面板外壳（对话 / 会话 / 任务 / 设置、转录、用量）。
+- `src/shell/`：对话面板外壳（对话 / 会话 / 设置、转录、用量）。
 - `src/stage/`：页面正文，默认空。
 - `docs/`、`catalog/`、`vendor/`、`deps.json`。
 

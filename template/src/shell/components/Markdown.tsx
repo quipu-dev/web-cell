@@ -16,17 +16,12 @@ export function Markdown({ text }: { text: string }) {
         remarkPlugins={[remarkGfm]}
         components={{
           a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer noopener" />,
-          img: ({ node: _node, alt, src, ...props }) => {
-            // An answer may show a cell-hosted picture, but a remote image is a
-            // tracking pixel / localhost probe that fetches the moment the
-            // bubble renders. Leave remote sources as text.
+          img: ({ node: _node, alt, src }) => {
+            // The page has no HTTP routes, and a remote image is a tracking
+            // pixel that fetches the moment the bubble renders. Leave every
+            // image source as text.
             const url = typeof src === "string" ? src : "";
-            const local = url.startsWith("/api/attachment/") || url.startsWith("/api/raw?");
-            return local ? (
-              <img {...props} src={url} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" />
-            ) : (
-              <span>{alt === undefined || alt === "" ? url : alt}</span>
-            );
+            return <span>{alt === undefined || alt === "" ? url : alt}</span>;
           }
         }}
       >

@@ -6,10 +6,7 @@ import {
   type Config,
   type Defaults,
   type Item,
-  type JobOutput,
-  type JobSummary,
   type ModelProfile,
-  type OutboxItem,
   type SessionSummary,
   type Theme,
   type ToolImage
@@ -19,7 +16,6 @@ import { applyTheme, readTheme, saveTheme } from "./theme.js";
 import type { CellApi, CellEvent } from "../contract.js";
 import Stage from "../stage/App.js";
 
-const NO_JOBS: JobSummary[] = [];
 const AUTO_UPDATE_KEY = "cell.autoupdate";
 
 /** Off unless the reader opted in: updates otherwise wait for one click. */
@@ -135,7 +131,7 @@ export function App(props: { cell: CellApi }) {
   }, [cell, reloadHistory, refreshSessions, refreshConfig]);
 
   const imageRefs = (images?: ToolImage[]): { id: string }[] =>
-    (images ?? []).flatMap((image) => ("id" in image ? [{ id: image.id }] : []));
+    (images ?? []).map((image) => ({ id: image.id }));
 
   const send = async (text: string, images?: ToolImage[]): Promise<boolean> => {
     setError(undefined);
@@ -252,12 +248,11 @@ export function App(props: { cell: CellApi }) {
   const autoHandles = autoUpdate && !autoFailed;
   const stale: "apply" | undefined = updateState.available && !autoHandles ? "apply" : undefined;
   const status = useMemo(
-    () => hostStatus({ connected: true, ...(stale === undefined ? {} : { stale }), now: Date.now() }),
+    () => hostStatus(stale === undefined ? {} : { stale }),
     [stale]
   );
   const onStatusAction = (): void => {
     if (status.action === "update") void applyUpdate();
-    else if (status.action === "reload") window.location.reload();
   };
   const onAutoUpdate = (value: boolean): void => {
     setAutoUpdate(value);
@@ -273,15 +268,6 @@ export function App(props: { cell: CellApi }) {
     applyTheme(next);
     saveTheme(next);
   };
-  const jobOutput = async (_id: string, _offset?: number): Promise<JobOutput> => ({
-    offset: 0,
-    next: 0,
-    bytes: 0,
-    text: "",
-    truncated: false
-  });
-  const outbox: OutboxItem[] = [];
-
   return (
     <div className="app">
       <div className="stage">
@@ -306,7 +292,6 @@ export function App(props: { cell: CellApi }) {
         </div>
       )}
       <CellShell
-        jobsHidden
         config={config}
         theme={theme}
         onTheme={changeTheme}
@@ -321,9 +306,7 @@ export function App(props: { cell: CellApi }) {
           onAttach: attach,
           onStop: stop,
           onCancelTool: cancelTool,
-          onResume: resume,
-          outbox,
-          onRetry: () => undefined
+          onResume: resume
         }}
         sessions={{
           sessions,
@@ -332,13 +315,6 @@ export function App(props: { cell: CellApi }) {
           onNew: newSession,
           onDelete: deleteSession,
           onRename: renameSession
-        }}
-        jobs={{
-          jobs: NO_JOBS,
-          foregroundSeconds: 60,
-          onJobOutput: jobOutput,
-          onStop: async () => undefined,
-          onClear: async () => undefined
         }}
         status={status}
         onConfigRefresh={refreshConfig}

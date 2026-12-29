@@ -663,8 +663,8 @@ async function main() {
       toolNames === JSON.stringify(["apply", "deps", "js", "verify"]),
       "the cell exposes only js/apply/deps/verify"
     );
-    const hiddenJobs = await cdp.evaluate(`![...document.querySelectorAll(".cell-tab")].some((b) => b.id === "cell-tab-jobs")`);
-    assert(hiddenJobs, "the jobs tab is hidden in the browser cell shell");
+    const noJobsTab = await cdp.evaluate(`![...document.querySelectorAll(".cell-tab")].some((b) => b.id === "cell-tab-jobs")`);
+    assert(noJobsTab, "the browser cell shell has no jobs tab");
     const resolved = JSON.parse(
       await cdp.evaluate(`window.__webCell.cell.getConfig().then((c) => JSON.stringify({ model: c.profile.model, source: c.modelSource, key: c.key.status, error: c.error ?? "" }))`)
     );

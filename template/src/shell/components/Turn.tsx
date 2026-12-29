@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { imageSource } from "../types.js";
 import {
-  backgroundReceiptOf,
   formatElapsed,
-  toolTitle,
   turnLabelEntries,
   type TurnLabelPart,
   type ProcessRow,
@@ -66,8 +64,7 @@ export function TurnView({
   working = false,
   resumable,
   onResume,
-  onCancelTool,
-  onOpenJob
+  onCancelTool
 }: {
   turn: Turn;
   /** Stable identity of this turn's rows: session + turn index. */
@@ -79,8 +76,6 @@ export function TurnView({
   onResume?: () => void;
   /** Stop one running tool call without stopping the turn. */
   onCancelTool?: (toolCallId: string) => void;
-  /** Open a background job in the jobs tab. */
-  onOpenJob?: (id: string) => void;
 }) {
   const groups = groupsOf(turn);
   const lastRows = groups.reduce((at, group, index) => (group.kind === "rows" ? index : at), -1);
@@ -100,7 +95,7 @@ export function TurnView({
             <span className="msg-images">
               {turn.userImages.map((image) => (
                 <img
-                  key={"id" in image ? image.id : image.path}
+                  key={image.id}
                   className="msg-image"
                   src={imageSource(image)}
                   alt="附带的图片"
@@ -159,7 +154,6 @@ export function TurnView({
             rows={group.rows}
             first={first}
             clock={working && !clockBelow && index === lastRows}
-            onOpenJob={onOpenJob}
             {...(onCancelTool === undefined ? {} : { onCancelTool })}
           />
         );
@@ -203,7 +197,6 @@ function ProcessBlock({
   rows,
   first,
   clock = false,
-  onOpenJob,
   onCancelTool
 }: {
   turn: Turn;
@@ -211,7 +204,6 @@ function ProcessBlock({
   rows: ProcessRow[];
   first: boolean;
   clock?: boolean;
-  onOpenJob?: (id: string) => void;
   onCancelTool?: (toolCallId: string) => void;
 }) {
   /** Undefined means "follow the turn"; a click pins this block from then on. */
@@ -265,7 +257,6 @@ function ProcessBlock({
               key={index}
               viewKey={`${viewKey}:r${index}`}
               row={row}
-              onOpenJob={onOpenJob}
               {...(onCancelTool === undefined ? {} : { onCancelTool })}
             />
           ))}
@@ -336,12 +327,10 @@ function RunningClock({ startedAt }: { startedAt?: number }) {
 function ProcessRowView({
   row,
   viewKey,
-  onOpenJob,
   onCancelTool
 }: {
   row: ProcessRow;
   viewKey: string;
-  onOpenJob?: (id: string) => void;
   onCancelTool?: (toolCallId: string) => void;
 }) {
   const [storedOpen, setStoredOpen] = useStoredOpen(viewKey);
@@ -361,7 +350,6 @@ function ProcessRowView({
   }
 
   const status = row.ok === undefined ? "running" : row.ok ? "ok" : "failed";
-  const receipt = backgroundReceiptOf(row.preview);
   const cancelId = onCancelTool !== undefined && cancellableToolCall(row) ? row.toolCallId : undefined;
   return (
     <>
@@ -369,7 +357,7 @@ function ProcessRowView({
       icon={GLYPH[status]}
       tone="tool"
       status={status}
-      title={toolTitle(row.name)}
+      title={row.name}
       summary={row.summary}
       // A running row opens too: the point of live output is watching it.
       expandable
@@ -383,17 +371,6 @@ function ProcessRowView({
         <button type="button" className="row-stop" onClick={() => onCancelTool?.(cancelId)}>
           停止这次调用
         </button>
-      </div>
-    )}
-    {receipt === undefined ? null : (
-      <div className="row-background">
-        <span>已转到后台</span>
-        <code>{receipt.jobId}</code>
-        {onOpenJob === undefined ? null : (
-          <button type="button" onClick={() => onOpenJob(receipt.jobId)}>
-            查看
-          </button>
-        )}
       </div>
     )}
     </>
@@ -437,7 +414,7 @@ function ToolBody({ row }: { row: ToolRow }) {
           <img
             className="row-image"
             src={imageSource(row.image)}
-            alt={row.preview ?? ("id" in row.image ? row.image.mediaType : row.image.path)}
+            alt={row.preview ?? row.image.mediaType}
             loading="lazy"
           />
           {row.sourcePath === undefined ? null : <span className="row-caption">来源：{row.sourcePath}</span>}

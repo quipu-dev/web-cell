@@ -6,16 +6,12 @@ import type {
   Config,
   Defaults,
   Item,
-  JobOutput,
-  JobSummary,
   ModelProfile,
-  OutboxItem,
   SessionSummary,
   Theme,
   ToolImage
 } from "./types.js";
 import { Chat } from "./components/Chat.js";
-import { Jobs } from "./components/Jobs.js";
 import { Sessions } from "./components/Sessions.js";
 import type { HostStatus } from "./host-status.js";
 import { contextUsage } from "./usage.js";
@@ -45,7 +41,7 @@ function readOpen(): boolean {
 function readTab(): ShellTab {
   try {
     const value = sessionStorage.getItem(STORAGE.tab);
-    return value === "sessions" || value === "jobs" || value === "settings" ? value : "chat";
+    return value === "sessions" || value === "settings" ? value : "chat";
   } catch {
     return "chat";
   }
@@ -126,10 +122,6 @@ export type CellShellProps = {
     onCancelTool?: (toolCallId: string) => void;
     /** Continue the stopped turn instead of starting a new one. */
     onResume: () => void;
-    /** Sentences typed mid-turn that the host has not confirmed yet. */
-    outbox?: OutboxItem[];
-    /** Deliver one of them again. */
-    onRetry?: (id: string) => void;
   };
   sessions: {
     sessions: SessionSummary[];
@@ -139,25 +131,14 @@ export type CellShellProps = {
     onDelete: (id: string) => Promise<void>;
     onRename: (id: string, title: string) => Promise<void>;
   };
-  jobs: {
-    jobs: JobSummary[];
-    /** Shell foreground budget, shown in the empty state. */
-    foregroundSeconds: number;
-    /** Read one job log tail; the page owns the transport. */
-    onJobOutput: (id: string, offset?: number) => Promise<JobOutput>;
-    onStop: (id: string) => Promise<void>;
-    onClear: () => Promise<void>;
-  };
   /** The one thing the host has to say, shown by the ball and the panel. */
   status: HostStatus;
-  /** Re-read `/api/config` when the settings tab opens. */
+  /** Re-read the configuration when the settings tab opens. */
   onConfigRefresh: () => Promise<void>;
-  /** The one action the status bar offers: update in place, or refresh. */
+  /** The one action the status bar offers: update the page in place. */
   onStatusAction: () => void;
   /** Whether a newer shell swaps itself in without asking. */
   autoUpdate: boolean;
-  /** Hide the jobs tab: a host without background tasks keeps only chat/sessions/settings. */
-  jobsHidden?: boolean;
   /** Leave the cell page. The shell owns the control; the host supplies the navigation. */
   onHome?: () => void;
   onAutoUpdate: (value: boolean) => void;
@@ -171,15 +152,11 @@ export type CellShellProps = {
 export function CellShell(props: CellShellProps) {
   const [open, setOpen] = useState(readOpen);
   const [tab, setTab] = useState<ShellTab>(readTab);
-  const [focusJob, setFocusJob] = useState<string | undefined>(undefined);
   const { viewport, keyboardInset } = useViewport();
   const dock = useDock(useCallback(() => setOpen((current) => !current), []));
 
   useEffect(() => write(sessionStorage, STORAGE.open, String(open)), [open]);
   useEffect(() => write(sessionStorage, STORAGE.tab, tab), [tab]);
-  useEffect(() => {
-    if (props.jobsHidden === true && tab === "jobs") setTab("chat");
-  }, [props.jobsHidden, tab]);
 
   // The prompt snapshot and the manifest can move while the page is open; the
   // settings tab is where a reader looks, so refresh when it opens.
@@ -196,14 +173,6 @@ export function CellShell(props: CellShellProps) {
     await props.sessions.onNew();
     setTab("chat");
   };
-
-  /** A transcript row asked to see its job: show the tab and expand that row. */
-  const openJob = (id: string): void => {
-    setFocusJob(id);
-    setTab("jobs");
-  };
-
-  const runningJobs = props.jobs.jobs.filter((job) => job.status === "running" || job.status === "stopping").length;
 
   // The ball is the only surface that stays visible when the panel is closed:
   // a turn in flight breathes its sector, and a turn that ends while the chat
@@ -222,16 +191,6 @@ export function CellShell(props: CellShellProps) {
     [props.chat.items, props.config?.contextWindow]
   );
   const contextText = contextReadout(context);
-
-  // Jobs belong to the host, so the roster can hold another session's work;
-  // a row names its origin instead of hiding it.
-  const sessionTitles = useMemo(() => {
-    const titles: Record<string, string> = {};
-    for (const session of props.sessions.sessions) {
-      if (session.title !== undefined && session.title !== "") titles[session.id] = session.title;
-    }
-    return titles;
-  }, [props.sessions.sessions]);
 
   // The shell renders on the very first commit, not after an effect: a hot
   // update remounts the tree, and a mount gate here would leave one painted
@@ -253,7 +212,6 @@ export function CellShell(props: CellShellProps) {
         status={props.status}
         working={activity.working}
         unseen={activity.unseen}
-        runningJobs={runningJobs}
         contextText={contextText}
       />
       <Overlay
@@ -262,7 +220,6 @@ export function CellShell(props: CellShellProps) {
         onTab={setTab}
         onClose={() => setOpen(false)}
         status={props.status}
-        showJobs={props.jobsHidden !== true}
         onStatusAction={props.onStatusAction}
         style={panelStyle}
         chat={
@@ -281,9 +238,6 @@ export function CellShell(props: CellShellProps) {
             onStop={props.chat.onStop}
             {...(props.chat.onCancelTool === undefined ? {} : { onCancelTool: props.chat.onCancelTool })}
             onResume={props.chat.onResume}
-            {...(props.chat.outbox === undefined ? {} : { outbox: props.chat.outbox })}
-            {...(props.chat.onRetry === undefined ? {} : { onRetry: props.chat.onRetry })}
-            onOpenJob={openJob}
           />
         }
         sessions={
@@ -296,21 +250,6 @@ export function CellShell(props: CellShellProps) {
             onRename={props.sessions.onRename}
           />
         }
-        jobs={
-          <Jobs
-            jobs={props.jobs.jobs}
-            active={open && tab === "jobs"}
-            foregroundSeconds={props.jobs.foregroundSeconds}
-            currentSessionId={props.chat.sessionId}
-            sessionTitles={sessionTitles}
-            onJobOutput={props.jobs.onJobOutput}
-            {...(focusJob === undefined ? {} : { focusId: focusJob })}
-            onFocusConsumed={() => setFocusJob(undefined)}
-            onStop={props.jobs.onStop}
-            onClear={props.jobs.onClear}
-          />
-        }
-        jobsRunning={runningJobs}
         settings={
           <SettingsPane
             config={props.config}

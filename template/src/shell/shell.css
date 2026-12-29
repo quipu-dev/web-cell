@@ -76,9 +76,9 @@
   transition: none;
 }
 
-/* The ring is the ball's border: four fixed 90° sectors over an empty base.
-   Work and jobs share one breathing rhythm; host trouble pulses only while a
-   restart is in flight. Colors, not gaps, mark the boundaries. */
+/* The ring is the ball's border: fixed 90° sectors over an empty base. Work
+   breathes; host trouble marks a stale page. Colors, not gaps, mark the
+   boundaries. */
 .cell-ball-ring {
   position: absolute;
   inset: -3%;
@@ -109,15 +109,9 @@
   stroke: var(--ball-host);
   transform: rotate(270deg);
 }
-.cell-ball-sector.host.pulse { animation: cell-ball-host-pulse 1.4s ease-in-out infinite; }
 .cell-ball-sector.unread {
   stroke: var(--ball-unread);
   transform: rotate(0deg);
-}
-.cell-ball-sector.jobs {
-  stroke: var(--ball-jobs);
-  transform: rotate(90deg);
-  animation: cell-ball-breathe 2.2s ease-in-out infinite;
 }
 
 .cell-ball-readout {
@@ -149,11 +143,6 @@
   0%, 100% { opacity: 0.58; }
   50% { opacity: 1; }
 }
-@keyframes cell-ball-host-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.25; }
-}
-
 .cell-panel {
   position: fixed;
   left: var(--cell-panel-left);
@@ -247,8 +236,8 @@
 }
 
 /* One scope per section: a line between, and a heading that names the file the
-   controls write. The heading does not restate what the controls are — a port
-   field already says "port" — it says who else is affected. */
+   controls write. The heading does not restate what the controls are — a field
+   already says what it edits — it says who else is affected. */
 .cell-scope {
   display: flex;
   flex-direction: column;
@@ -331,16 +320,6 @@
   cursor: pointer;
   text-decoration: underline;
 }
-
-/* The port field and its save button are one row: the button is the field's
-   commit, not a separate action. */
-.cell-port-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.cell-port-row .cell-field { flex: 1; min-width: 0; }
-.cell-port-row .cell-button { flex: none; height: 32px; }
 
 .cell-field {
   display: grid;
@@ -587,9 +566,9 @@
   .session-run-dot { animation: none; }
 }
 
-/* The host's one status line: a rebuild or a restart never reloads the page.
-   It floats over the panel body instead of joining the flow: a hint that moves
-   the transcript under the reader is worse than a hint that overlays it. */
+/* The host's one status line: a rebuild never reloads the page. It floats over
+   the panel body instead of joining the flow: a hint that moves the transcript
+   under the reader is worse than a hint that overlays it. */
 .cell-stale {
   position: absolute;
   top: 46px;
@@ -607,29 +586,10 @@
   color: var(--fg);
   font-size: 12px;
 }
-.cell-stale[data-phase="offline"] {
-  border-color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 12%, var(--card));
-}
 .cell-stale[data-phase="stale"] { border-color: var(--accent); }
 .cell-stale span { flex: 1; min-width: 0; }
 .cell-stale .cell-button { flex: none; }
 
-/* The jobs tab badge: running tasks only, so it never means "finished". */
-.cell-tab-count {
-  display: inline-block;
-  min-width: 16px;
-  height: 16px;
-  margin-left: 5px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: 10px;
-  line-height: 16px;
-  text-align: center;
-  vertical-align: 1px;
-}
 .chat { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
 
 .messages-wrap { flex: 1; min-height: 0; display: flex; position: relative; }
@@ -753,28 +713,6 @@
   letter-spacing: 0.02em;
   line-height: 1;
 }
-
-/* A sentence said mid-turn that the host has not confirmed yet: an ordinary
-   user bubble, stacked under the transcript, saying what it is waiting for. */
-.msg-tag[data-state="sending"] { color: var(--accent); }
-.msg-tag[data-state="failed"] { color: var(--warn); }
-.msg-tag[data-state="unconfirmed"] { color: var(--warn); font-style: italic; }
-
-.outbox { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-
-.outbox-retry {
-  padding: 2px 9px;
-  border: 1px dashed var(--line);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-.outbox-retry:hover { color: var(--fg); border-color: var(--muted); }
-.outbox-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .msg-copy {
   padding: 0;
@@ -946,7 +884,7 @@
 .sessions button { background: transparent; color: inherit; border: 0; font: inherit; cursor: pointer; text-align: left; }
 .pick { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 6px 8px; }
 .pick strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A session with a turn in flight: a breathing lamp, matching the job rows. */
+/* A session with a turn in flight: a breathing lamp, matching the turn's clock. */
 .session-run-dot {
   display: inline-block;
   width: 6px;
@@ -958,8 +896,6 @@
   animation: pulse 1.2s ease-in-out infinite;
 }
 .pick span { color: var(--muted); font-size: 12px; }
-.pick:disabled { cursor: default; opacity: 0.65; }
-.pick .session-format { color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* A row's menu: the button, and the one bubble it opens. */
 .row-actions { position: relative; flex: none; display: flex; align-items: center; }
@@ -1090,8 +1026,6 @@
   gap: 2px;
 }
 
-.turn-usage { margin: 0; color: var(--muted); font-size: 12px; }
-
 /* The live clock under the process rows; it exists only while the turn runs. */
 .turn-clock {
   display: flex;
@@ -1214,183 +1148,6 @@
   50% { opacity: 0.3; }
 }
 
-/* ---- background tasks -------------------------------------------------- */
-
-.jobs { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px; }
-.jobs-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.jobs-clear, .job-stop {
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  border-radius: 7px;
-  padding: 4px 8px;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.jobs-clear:hover, .job-stop:hover { color: var(--fg); }
-.jobs-clear[data-armed] { color: var(--danger); border-color: var(--danger); }
-.jobs-clear:disabled, .job-stop:disabled { opacity: 0.55; cursor: default; }
-.jobs-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.jobs-section {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  padding: 4px 2px;
-  background: var(--card);
-  color: var(--muted);
-  font-size: 11px;
-}
-.jobs-empty { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
-/* `flex: none` keeps a row at its content height. Without it the rows are flex
-   items in the scrolling column and `overflow: hidden` drops their automatic
-   minimum size to zero, so a full list squashes every row — including an
-   expanded one — to fit instead of overflowing, and the list never scrolls. */
-.job { flex: none; border-top: 1px solid var(--line); }
-.jobs-section + .job { border-top: 0; }
-.job-line { display: flex; align-items: flex-start; gap: 4px; padding-right: 6px; }
-.job-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 8px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.job-main:hover { background: color-mix(in srgb, var(--fg) 4%, transparent); }
-.job-headline { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.job-dot {
-  flex: none;
-  width: 10px;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1;
-  text-align: center;
-}
-.job[data-status="running"] .job-dot { color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
-.job[data-status="stopping"] .job-dot { color: var(--warn); }
-.job[data-status="exited"] .job-dot { color: var(--ok); }
-.job[data-status="stopped"] .job-dot,
-.job[data-status="failed"] .job-dot { color: var(--danger); }
-.job-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fg);
-  font-size: 12.5px;
-}
-.job-command {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-.job-source { color: var(--muted); font-size: 10.5px; }
-.job-tag {
-  flex: none;
-  padding: 1px 5px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  color: var(--muted);
-  font-size: 10px;
-}
-.job-detail { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.job-chevron { flex: none; color: var(--muted); font-size: 11px; transition: transform 120ms ease; }
-.job-chevron[data-open] { transform: rotate(180deg); }
-.job-stop { flex: none; margin-top: 7px; padding: 3px 8px; font-size: 11px; }
-.job-stop[data-phase="armed"] { color: var(--danger); border-color: var(--danger); }
-.job-stop[data-phase="failed"] { color: var(--danger); }
-.job-output { border-top: 1px solid var(--line); }
-.job-full {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px;
-  border-bottom: 1px solid var(--line);
-}
-.job-command-full {
-  margin: 0;
-  max-height: 160px;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--fg);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-}
-.job-id {
-  color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 10px;
-}
-.job-log {
-  margin: 0;
-  max-height: 220px;
-  overflow: auto;
-  padding: 8px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.job-gap { margin: 0; padding: 6px 8px; color: var(--muted); font-size: 11px; }
-
-/* A shell result that left a process running, under its tool row. */
-.row-background {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 6px 20px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.row-background code { font-size: 11px; color: var(--fg); }
-.row-background button {
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--fg);
-  border-radius: 6px;
-  padding: 2px 7px;
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-.row-background button:hover { border-color: var(--accent); }
-
 @media (prefers-reduced-motion: reduce) {
-  .job-chevron { transition: none; }
   .turn-clock-dot { animation: none; }
 }
