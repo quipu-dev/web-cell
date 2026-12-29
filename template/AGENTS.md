@@ -1,0 +1,25 @@
+# 这个细胞是一个纯前端软件
+
+整个细胞活在浏览器的 OPFS 里（`cells/<id>/`），没有 Node、没有 shell、没有文件系统进程。源码是 TypeScript/TSX，由浏览器内的 esbuild-wasm 打包。
+
+## 约定
+
+- 用户说「页面」时指 `src/stage/App.tsx` 渲染的正文（`.stage`），不是对话面板；浮层 / 面板 / tab 属于 `src/shell/`。
+- `.stage` 要能整块替换：里面不放 harness 的自述（名字、版本、使用说明），那些属于设置页；空着的正文才是可改的正文。
+- 页面（`src/stage/`）与面板（`src/shell/`）、宿主（`src/host/`）的依赖方向由 `apply` 的边界检查锁定：stage 只能导入 react/react-dom 与 stage 内部；shell 只能导入 react、react-dom、react-markdown、remark-gfm 与 shell 内部；样式只消费 `src/ui/tokens.css` 的变量。
+- 改完 `src/` 后调用 `apply`：它做边界检查、构建、写一代快照，并在当前回合结束后热替换页面。构建失败时旧代码继续服务，错误回到下一轮上下文。
+- 没有 shell：执行代码用 `js` 工具（Web Worker 里的 JS，注入 `read/write/edit/list/log`，无硬超时，用户可手动停止）。`write` / `edit` / `list` 工具只是 `js` 的快捷方式，同一套宿主函数。
+- 模型配置与密钥在浏览器本地（主页的模型配置），不在细胞目录里；不要把密钥写进任何文件。
+- 长任务（`js` 不传 timeout）不跨页面刷新存活：把中间状态写进文件。
+
+## 目录
+
+- `src/host/`：宿主（OPFS 存储、会话、上下文块、模型请求、工具、apply）。
+- `src/ui/`：页面胶水（App、实时事件归并、原地换页、主题、tokens）。
+- `src/shell/`：对话面板外壳（对话 / 会话 / 任务 / 设置、转录、用量）。
+- `src/stage/`：页面正文，默认空。
+- `docs/`、`catalog/`、`vendor/`、`deps.json`。
+
+## 验证
+
+改一块先看工具报错；`apply` 会做边界检查与构建。没有 Node 侧的 `pnpm test`。

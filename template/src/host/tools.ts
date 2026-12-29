@@ -1,0 +1,305 @@
+/**
+ * The tool surface: read / write / edit / list are shortcuts over the same
+ * host functions the `js` tool injects into its Worker. `apply` builds the
+ * cell's TypeScript and swaps the running generation.
+ */
+import { Vfs, VfsError } from "./vfs.js";
+
+export type ToolResult = { text: string; isError?: boolean; reload?: boolean };
+
+export type ToolContext = { signal: AbortSignal; turnId: string; toolCallId: string };
+
+export type ToolDef = {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  snippet: string;
+  guidelines: string[];
+  run(args: Record<string, unknown>, context: ToolContext): Promise<ToolResult>;
+};
+
+const MAX_READ_LINES = 2000;
+const MAX_READ_BYTES = 50 * 1024;
+const MAX_OUTPUT = 100_000;
+const DEFAULT_JS_TIMEOUT_SECONDS = 0; // 0 = no limit; the reader stops it by hand
+
+export function truncateTail(text: string, limit = MAX_OUTPUT): string {
+  if (text.length <= limit) return text;
+  return `…（前面已截断，只保留尾部 ${limit} 字符）\n${text.slice(text.length - limit)}`;
+}
+
+export function lineCount(text: string): number {
+  return text === "" ? 0 : text.split("\n").length;
+}
+
+export async function readFileText(vfs: Vfs, path: string, offset?: number, limit?: number): Promise<string> {
+  const text = await vfs.readText(path);
+  const lines = text.split("\n");
+  const total = lines.length;
+  const start = Math.max(1, Math.floor(offset ?? 1));
+  const count = Math.min(Math.floor(limit ?? MAX_READ_LINES), MAX_READ_LINES);
+  const slice = lines.slice(start - 1, start - 1 + count).join("\n");
+  let out = slice;
+  if (start > 1 || start - 1 + count < total) {
+    out = `（第 ${start}–${Math.min(total, start - 1 + count)} 行，共 ${total} 行）\n${out}`;
+  }
+  if (out.length > MAX_READ_BYTES) {
+    out = `${out.slice(0, MAX_READ_BYTES)}\n…（已截断，共 ${text.length} 字节；用 offset/limit 分段读）`;
+  }
+  return out;
+}
+
+export async function editFileText(vfs: Vfs, path: string, oldString: string, newString: string): Promise<string> {
+  if (typeof oldString !== "string" || oldString === "") throw new VfsError("oldString 不能为空");
+  const text = await vfs.readText(path);
+  const first = text.indexOf(oldString);
+  if (first === -1) throw new VfsError(`在 ${path} 里找不到 oldString`);
+  if (text.indexOf(oldString, first + oldString.length) !== -1) {
+    throw new VfsError(`oldString 在 ${path} 里出现多次，需要唯一`);
+  }
+  const next = text.slice(0, first) + String(newString ?? "") + text.slice(first + oldString.length);
+  await vfs.writeText(path, next);
+  return `已编辑 ${path}（${oldString.length} → ${String(newString ?? "").length} 字符）`;
+}
+
+export async function listDirText(vfs: Vfs, path: string): Promise<string> {
+  const entries = await vfs.list(path === "" ? "." : path);
+  if (entries.length === 0) return "(空)";
+  return entries
+    .map((entry) =>
+      entry.kind === "dir" ? `dir  ${entry.name}/` : `file ${entry.name}${entry.size === undefined ? "" : ` (${entry.size} 字节)`}`
+    )
+    .join("\n");
+}
+
+type JsHost = { vfs: Vfs; activeWorkers: Set<() => void> };
+
+function runJs(host: JsHost, code: string, timeoutSeconds: number | undefined, signal: AbortSignal): Promise<ToolResult> {
+  return new Promise<ToolResult>((resolve) => {
+    void (async () => {
+      let workerSource: string;
+      try {
+        workerSource = await host.vfs.readText("src/host/js-worker.js");
+      } catch {
+        workerSource = "";
+      }
+      if (workerSource === "") {
+        resolve({ text: "找不到 src/host/js-worker.js，无法执行 js", isError: true });
+        return;
+      }
+      const blob = new Blob([workerSource], { type: "text/javascript" });
+      const url = URL.createObjectURL(blob);
+      const worker = new Worker(url, { type: "module" });
+      const channel = new MessageChannel();
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const logs: string[] = [];
+
+      const cleanup = (): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        host.activeWorkers.delete(cancel);
+        signal.removeEventListener("abort", cancel);
+        try {
+          worker.terminate();
+        } catch {
+          // already gone
+        }
+        channel.port1.close();
+        URL.revokeObjectURL(url);
+      };
+      const finish = (result: ToolResult): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+      };
+      const cancel = (): void => {
+        finish({ text: "js 已中断", isError: true });
+      };
+
+      host.activeWorkers.add(cancel);
+      if (signal.aborted) {
+        cancel();
+        return;
+      }
+      signal.addEventListener("abort", cancel, { once: true });
+      if (typeof timeoutSeconds === "number" && timeoutSeconds > 0) {
+        timer = setTimeout(() => {
+          finish({ text: `js 执行超时（${timeoutSeconds}s）`, isError: true });
+        }, timeoutSeconds * 1000);
+      }
+
+      channel.port1.onmessage = (event: MessageEvent) => {
+        void (async () => {
+          const message = event.data as { id: number; op: string; args: unknown[] };
+          try {
+            let value: unknown;
+            if (message.op === "read") value = await host.vfs.readText(String(message.args[0] ?? ""));
+            else if (message.op === "write") {
+              await host.vfs.writeText(String(message.args[0] ?? ""), String(message.args[1] ?? ""));
+              value = "ok";
+            } else if (message.op === "edit") {
+              value = await editFileText(host.vfs, String(message.args[0] ?? ""), String(message.args[1] ?? ""), String(message.args[2] ?? ""));
+            } else if (message.op === "list") value = await listDirText(host.vfs, String(message.args[0] ?? "."));
+            else throw new Error(`未知操作：${message.op}`);
+            channel.port1.postMessage({ id: message.id, ok: true, value });
+          } catch (error) {
+            channel.port1.postMessage({ id: message.id, ok: false, error: error instanceof Error ? error.message : String(error) });
+          }
+        })();
+      };
+
+      worker.onmessage = (event: MessageEvent) => {
+        const message = event.data as { type: string; value?: string; logs?: string[]; error?: string; stack?: string };
+        if (Array.isArray(message.logs)) logs.push(...message.logs);
+        const logText = logs.length === 0 ? "" : `log:\n${logs.join("\n")}\n`;
+        if (message.type === "done") {
+          const value = message.value ?? "undefined";
+          finish({ text: truncateTail(`${logText}${value}`) });
+        } else {
+          finish({
+            text: truncateTail(`${logText}错误：${message.error ?? "未知错误"}${message.stack ? `\n${message.stack}` : ""}`),
+            isError: true
+          });
+        }
+      };
+      worker.onerror = (event: ErrorEvent) => {
+        finish({ text: `Worker 错误：${event.message || "未知"}`, isError: true });
+      };
+      worker.postMessage({ port: channel.port2, code }, [channel.port2]);
+    })();
+  });
+}
+
+export type ToolDeps = {
+  vfs: Vfs;
+  apply: () => Promise<ToolResult>;
+};
+
+export function createTools(deps: ToolDeps): { tools: ToolDef[]; byName: Map<string, ToolDef>; activeWorkers: Set<() => void> } {
+  const activeWorkers = new Set<() => void>();
+  const tools: ToolDef[] = [];
+
+  const define = (
+    name: string,
+    description: string,
+    parameters: Record<string, unknown>,
+    snippet: string,
+    guidelines: string[],
+    run: (args: Record<string, unknown>, context: ToolContext) => Promise<ToolResult>
+  ): void => {
+    tools.push({ name, description, parameters, snippet, guidelines, run });
+  };
+
+  define(
+    "read",
+    "读取文件内容。相对路径从细胞根目录算起（`cells/<id>/...` 指向任意细胞）。大文件用 offset/limit 按行分段；列目录用 list。",
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["path"],
+      properties: {
+        path: { type: "string" },
+        offset: { type: "integer", minimum: 1, description: "起始行（1-indexed）" },
+        limit: { type: "integer", minimum: 1, description: "最多读多少行" }
+      }
+    },
+    "读取文件内容；大文件用 offset/limit 按行分段。目录用 list。",
+    ["看过的内容已经在上下文里；只有确实需要、且上下文里没有的文件才再 read。"],
+    async (args) => ({
+      text: await readFileText(
+        deps.vfs,
+        String(args.path ?? ""),
+        typeof args.offset === "number" ? args.offset : undefined,
+        typeof args.limit === "number" ? args.limit : undefined
+      )
+    })
+  );
+
+  define(
+    "write",
+    "整文件写入；新建文件、大改用它。",
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["path", "content"],
+      properties: { path: { type: "string" }, content: { type: "string" } }
+    },
+    "整文件写入；新建文件、大改用它。",
+    ["新建文件或整体重写用 write；改局部用 edit。"],
+    async (args) => {
+      const path = String(args.path ?? "");
+      const content = String(args.content ?? "");
+      await deps.vfs.writeText(path, content);
+      return { text: `已写入 ${path}（${content.length} 字符）` };
+    }
+  );
+
+  define(
+    "edit",
+    "局部替换，oldString 必须恰好出现一次；小改优先用它。",
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["path", "oldString", "newString"],
+      properties: { path: { type: "string" }, oldString: { type: "string" }, newString: { type: "string" } }
+    },
+    "局部替换，oldString 必须恰好出现一次；小改优先用它。",
+    [],
+    async (args) => ({
+      text: await editFileText(deps.vfs, String(args.path ?? ""), String(args.oldString ?? ""), String(args.newString ?? ""))
+    })
+  );
+
+  define(
+    "list",
+    "列出目录内容（目录与文件、大小）。",
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: { path: { type: "string", description: "目录路径，默认细胞根目录" } }
+    },
+    "列出目录内容。",
+    ["需要知道有哪些文件时用 list。"],
+    async (args) => ({ text: await listDirText(deps.vfs, String(args.path ?? ".")) })
+  );
+
+  define(
+    "js",
+    "在 Web Worker 里执行一段 JS（async，可用 await 与 return）。注入 read(path)/write(path,text)/edit(path,old,new)/list(path)/log(...)；没有 Node、没有 shell。不传 timeout 表示不限时，用户可手动停止；传 timeout（秒）则到点终止。",
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["code"],
+      properties: {
+        code: { type: "string" },
+        timeout: { type: "integer", minimum: 1, description: "可选：硬超时（秒）；不传表示不限时" }
+      }
+    },
+    "在 Worker 里执行 JS；注入 read/write/edit/list/log；不传 timeout 就不限时。",
+    [
+      "write/edit/list 工具只是 js 的快捷方式：复杂一点的文件操作直接在 js 里 await write(...) / await list(...)。",
+      "长任务不传 timeout，自己把检查点写进文件；卡住时用户可以手动停止。"
+    ],
+    async (args, context) => {
+      const code = String(args.code ?? "");
+      const timeout = typeof args.timeout === "number" ? args.timeout : DEFAULT_JS_TIMEOUT_SECONDS;
+      return runJs({ vfs: deps.vfs, activeWorkers }, code, timeout, context.signal);
+    }
+  );
+
+  define(
+    "apply",
+    "让源码改动生效：校验 src/ 边界并构建 TypeScript，成功后热替换正在运行的代码（必须调用它，改动的源码才会生效）。构建失败时旧代码继续服务，错误回到下一轮上下文。",
+    { type: "object", additionalProperties: false, properties: {} },
+    "校验并构建 src/，热替换正在运行的代码；改完源码必须调用它。",
+    [
+      "改了 src/ 下源码后调用 apply；失败时旧代码继续服务，错误回到下一轮上下文。",
+      "apply 会在当前回合结束后切换到新代码，不需要再发消息确认。"
+    ],
+    async () => deps.apply()
+  );
+
+  const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  return { tools, byName, activeWorkers };
+}

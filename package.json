@@ -1,0 +1,28 @@
+{
+  "name": "web-cell",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A pure-frontend softlet cell: OPFS storage, in-browser TypeScript build, self-modifying page",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "deploy": "node scripts/build.mjs && wrangler pages deploy",
+    "test": "vitest run",
+    "probe": "node tools/probe.mjs"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "esbuild-wasm": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

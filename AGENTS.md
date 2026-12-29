@@ -1,0 +1,23 @@
+# 这个仓库是一个纯前端细胞站点
+
+站点启动层在 `site/`，种子细胞闭包在 `template/`。用户浏览器里的 cell 活在 OPFS 的
+`cells/<id>/` 里；本仓库只提供站点和模板，不持有用户数据。
+
+## 约定
+
+- `site/` 不导入任何 cell 代码；`template/` 里的细胞源码由浏览器内的 esbuild-wasm 构建，不依赖本仓库的构建。
+- 改 `template/src/shell/` 时保持与参考实现一致的边界：shell 只能导入 react / react-dom / react-markdown / remark-gfm 与 shell 内部；`shell.css` 只消费 `src/ui/tokens.css` 的变量。`apply` 的边界检查与 `pnpm test` 都锁这条。
+- 细胞工具面是 `read` / `write` / `edit` / `list` / `js` / `apply`；`write` / `edit` / `list` 只是 `js` 注入函数的快捷方式，实现只有 `template/src/host/vfs.ts` 一份。
+- 模型密钥只存在于浏览器 `localStorage`（站点主页），不进任何 tracked 文件或细胞目录。
+- 跟踪文件里不写本机绝对路径、主机名、密钥。
+- 文档只写当前状态；决策与代价放 `docs/adr/`。
+
+## 验证
+
+```sh
+pnpm build          # 产出 dist/site
+pnpm test           # shell 纯函数测试
+pnpm probe          # 端到端探针（headless Chrome + stub 模型）
+```
+
+改了 `site/` 或 `template/` 后跑 `pnpm build && pnpm probe`；只改 `template/src/shell/` 时也跑 `pnpm test`。

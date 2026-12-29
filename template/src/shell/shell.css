@@ -1,0 +1,1347 @@
+/* The floating layer is fixed and does not participate in the page layout. */
+.cell-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+  /* 触摸点击时浏览器默认画一层蓝色高亮，浮层里的按钮因此会闪一下。 */
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cell-ball {
+  position: fixed;
+  left: var(--cell-ball-x);
+  top: var(--cell-ball-y);
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--ball-surface);
+  color: var(--fg);
+  cursor: grab;
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  z-index: 2;
+  transition: background 140ms ease;
+}
+
+@media (hover: hover) {
+  .cell-ball:hover { background: var(--ball-surface-hover); }
+}
+.cell-ball:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+/* 桌面端面板贴在球旁，球留在原位可再次点击收起；只有移动端底部浮卡会盖住球。 */
+@media (max-width: 720px) {
+  .cell-ball[data-open="true"] { display: none; }
+}
+.cell-ball[data-dragging="true"] {
+  cursor: grabbing;
+  transform: scale(1.04);
+  transition: none;
+}
+
+/* The ring is the ball's border: four fixed 90° sectors over an empty base.
+   Work and jobs share one breathing rhythm; host trouble pulses only while a
+   restart is in flight. Colors, not gaps, mark the boundaries. */
+.cell-ball-ring {
+  position: absolute;
+  inset: -3%;
+  width: 106%;
+  height: 106%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.cell-ball-ring circle {
+  fill: none;
+  stroke-width: 4.2;
+  stroke-linecap: butt;
+}
+
+.cell-ball-base { stroke: var(--ball-empty); }
+
+.cell-ball-sector {
+  stroke-dasharray: 25 75;
+  transform-origin: 50% 50%;
+}
+.cell-ball-sector.work {
+  stroke: var(--ball-work);
+  transform: rotate(180deg);
+  animation: cell-ball-breathe 2.2s ease-in-out infinite;
+}
+.cell-ball-sector.host {
+  stroke: var(--ball-host);
+  transform: rotate(270deg);
+}
+.cell-ball-sector.host.pulse { animation: cell-ball-host-pulse 1.4s ease-in-out infinite; }
+.cell-ball-sector.unread {
+  stroke: var(--ball-unread);
+  transform: rotate(0deg);
+}
+.cell-ball-sector.jobs {
+  stroke: var(--ball-jobs);
+  transform: rotate(90deg);
+  animation: cell-ball-breathe 2.2s ease-in-out infinite;
+}
+
+.cell-ball-readout {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  line-height: 1;
+  font-weight: 650;
+  font-size: 16px;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+.cell-ball-readout.compact { font-size: 14px; }
+.cell-ball-readout.host { color: var(--ball-host); }
+
+.cell-ball-icon {
+  width: 23px;
+  height: 23px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@keyframes cell-ball-breathe {
+  0%, 100% { opacity: 0.58; }
+  50% { opacity: 1; }
+}
+@keyframes cell-ball-host-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
+.cell-panel {
+  position: fixed;
+  left: var(--cell-panel-left);
+  top: var(--cell-panel-top);
+  width: var(--cell-panel-width);
+  height: var(--cell-panel-height);
+  max-height: calc(100dvh - 24px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+  z-index: 1;
+}
+
+.cell-panel[hidden] { display: none; }
+
+.cell-panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cell-tabs { display: flex; gap: 2px; min-width: 0; }
+
+.cell-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.cell-tab:hover { color: var(--fg); }
+.cell-tab[data-active="true"] {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  border-color: var(--line);
+}
+
+.cell-close {
+  margin-left: auto;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* 触摸设备上 tap 之后浏览器会把 :hover 留在落点元素上，× 会一直亮着。 */
+@media (hover: hover) {
+  .cell-close:hover {
+    color: var(--fg);
+    border-color: var(--line);
+  }
+}
+
+.cell-panel-body { flex: 1; min-height: 0; display: flex; }
+.cell-pane { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.cell-pane[hidden] { display: none; }
+
+.cell-pane .chat,
+.cell-pane .sessions { flex: 1; min-height: 0; }
+
+.cell-settings { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+.cell-settings-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* One scope per section: a line between, and a heading that names the file the
+   controls write. The heading does not restate what the controls are — a port
+   field already says "port" — it says who else is affected. */
+.cell-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.cell-scope:first-child { padding-top: 0; border-top: 0; }
+
+.cell-scope-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cell-scope-name { color: var(--fg); }
+
+.cell-scope-file {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.cell-scope-dirty {
+  margin-left: auto;
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.cell-scope-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* One line of state, and only when the form is not the answer: it says which
+   layer is in force, never the values — those are the fields below. */
+.cell-state {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.cell-state-key {
+  flex: none;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+/* The one action in this section that reaches past the cell: same section, own
+   owner. A dashed line splits it off without inventing a second card. */
+.cell-owner-split {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+.cell-link {
+  padding: 0;
+  margin-left: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* The port field and its save button are one row: the button is the field's
+   commit, not a separate action. */
+.cell-port-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cell-port-row .cell-field { flex: 1; min-width: 0; }
+.cell-port-row .cell-button { flex: none; height: 32px; }
+
+.cell-field {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 4px;
+  font-size: 13px;
+}
+.cell-field > span:first-child { grid-column: 1; grid-row: 1; color: var(--muted); font-size: 12px; }
+.cell-field > input,
+.cell-field > select,
+.cell-field > .cell-segmented { grid-column: 2; }
+.cell-field > span:not(:first-child),
+.cell-field > p { grid-column: 2; }
+
+.cell-field input,
+.cell-field select {
+  width: 100%;
+  height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+.cell-field input:focus-visible,
+.cell-field select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Options wrap to another line on a narrow screen instead of breaking a label
+   like "自动" into two characters inside a fixed-height button. */
+.cell-segmented { display: flex; flex-wrap: wrap; gap: 4px; }
+
+.cell-segmented button {
+  flex: 1 1 auto;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cell-segmented[data-dense="true"] button { padding: 0 6px; }
+
+.cell-segmented button:hover { color: var(--fg); }
+
+.cell-segmented button[data-active="true"] {
+  border-color: var(--accent);
+  color: var(--fg);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.cell-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.cell-advanced summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cell-advanced summary:hover { color: var(--fg); }
+
+.cell-note { margin: 0; color: var(--muted); font-size: 12px; }
+.cell-note[data-tone="warn"] { color: var(--warn); }
+
+.cell-note-warn { color: var(--warn); }
+
+.cell-button {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cell-button:hover { border-color: var(--muted); }
+.cell-button:disabled { opacity: 0.45; cursor: default; }
+
+.cell-button-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.cell-status {
+  min-height: 18px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+
+/* The host scope's one hint/notice line: fixed height, never wraps, sits at
+   the bottom of the section so a message replaces the hint in place. */
+.cell-host-hint {
+  margin: 0;
+  height: 18px;
+  line-height: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cell-host-hint[data-tone="ok"] { color: var(--ok); }
+.cell-host-hint[data-tone="warn"] { color: var(--warn); }
+
+.cell-status:empty { min-height: 0; }
+
+.cell-status[data-tone="ok"] { color: var(--ok); }
+.cell-status[data-tone="warn"] { color: var(--warn); }
+
+.cell-usage {
+  position: relative;
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.cell-usage-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 2px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cell-usage-row:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.cell-usage-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.cell-usage-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.cell-usage-cell svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cell-usage-value {
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cell-usage-fill { stroke: var(--accent); stroke-width: 2; }
+.cell-usage-track { stroke: var(--line); stroke-width: 2; }
+.cell-usage-row[data-tone="warn"] .cell-usage-fill { stroke: var(--warn); }
+
+/* The breakdown floats above the bar: opening it never moves the panel. */
+.cell-usage-pop {
+  position: absolute;
+  left: 8px;
+  bottom: calc(100% + 6px);
+  z-index: 3;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  min-width: 196px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  font-size: 11px;
+}
+
+.cell-usage-pop dt { color: var(--muted); }
+.cell-usage-pop dd {
+  margin: 0;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.cell-usage-sub { margin-left: 6px; color: var(--muted); }
+
+@media (max-width: 720px) {
+  .cell-panel {
+    left: 12px;
+    right: 12px;
+    top: auto;
+    /* The soft keyboard covers the bottom of the layout viewport even when the
+       panel is bottom-anchored; --cell-keyboard-inset lifts it clear. */
+    bottom: calc(12px + max(env(safe-area-inset-bottom), var(--cell-keyboard-inset, 0px)));
+    width: auto;
+    height: min(
+      78dvh,
+      calc(100dvh - max(env(safe-area-inset-bottom), var(--cell-keyboard-inset, 0px)) - 24px)
+    );
+    max-height: calc(100dvh - max(env(safe-area-inset-bottom), var(--cell-keyboard-inset, 0px)) - 24px);
+  }
+
+  /* iOS zooms the page when a field under 16px takes focus; keep the typing
+     surfaces at 16px so the keyboard does not also pan and crop the panel. */
+  .composer textarea,
+  .sessions-search input,
+  .session-menu-input,
+  .cell-field input,
+  .cell-field select { font-size: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cell-ball,
+  .cell-ball:hover,
+  .cell-ball[data-dragging="true"] { transition: none; transform: none; }
+  .cell-ball-sector { animation: none !important; }
+  .session-run-dot { animation: none; }
+}
+
+/* The host's one status line: a rebuild or a restart never reloads the page.
+   It floats over the panel body instead of joining the flow: a hint that moves
+   the transcript under the reader is worse than a hint that overlays it. */
+.cell-stale {
+  position: absolute;
+  top: 46px;
+  left: 8px;
+  right: 8px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  color: var(--fg);
+  font-size: 12px;
+}
+.cell-stale[data-phase="offline"] {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, var(--card));
+}
+.cell-stale[data-phase="stale"] { border-color: var(--accent); }
+.cell-stale span { flex: 1; min-width: 0; }
+.cell-stale .cell-button { flex: none; }
+
+/* The jobs tab badge: running tasks only, so it never means "finished". */
+.cell-tab-count {
+  display: inline-block;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  vertical-align: 1px;
+}
+.chat { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
+
+.messages-wrap { flex: 1; min-height: 0; display: flex; position: relative; }
+
+.messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* The top inset lives on the first child: a pinned block header must reach the
+   scrollport's top edge, or scrolling text shows through the strip above it. */
+.messages > :first-child { margin-top: 14px; }
+
+/* New output arrived while the reader was above the bottom. */
+.jump-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+}
+
+.jump-bottom:hover { border-color: var(--accent); }
+.jump-bottom:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.empty, .hint { color: var(--muted); font-size: 13px; }
+
+.msg { padding: 8px 11px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
+.msg.user { background: color-mix(in srgb, var(--accent) 18%, transparent); align-self: flex-end; max-width: 88%; }
+.msg.assistant { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+
+/* The bubble footer: when the text stopped changing, and one copy control. */
+.msg.assistant { display: flex; flex-direction: column; gap: 4px; }
+.msg-text { word-break: break-word; white-space: normal; }
+
+/* Rendered markdown: the bubble is narrow, so wide things scroll themselves. */
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 8px; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 12px 0 6px; font-weight: 600; line-height: 1.3; }
+.md h1 { font-size: 18px; }
+.md h2 { font-size: 16px; }
+.md h3 { font-size: 15px; }
+.md h4, .md h5, .md h6 { font-size: 14px; }
+.md ul, .md ol { margin: 0 0 8px; padding-left: 20px; }
+.md li { margin: 2px 0; }
+.md li > p { margin: 0; }
+.md a { color: var(--accent); }
+.md hr { margin: 12px 0; border: 0; border-top: 1px solid var(--line); }
+.md img { max-width: 100%; border-radius: 8px; }
+
+.md code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+
+.md pre {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  overflow-x: auto;
+}
+
+.md pre code { padding: 0; background: transparent; font-size: 12px; white-space: pre; }
+
+.md blockquote {
+  margin: 0 0 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+
+.md table {
+  display: block;
+  max-width: 100%;
+  margin: 0 0 8px;
+  border-collapse: collapse;
+  overflow-x: auto;
+  font-size: 12.5px;
+}
+
+.md th, .md td { padding: 4px 8px; border: 1px solid var(--line); text-align: left; }
+.md th { background: color-mix(in srgb, var(--fg) 6%, transparent); font-weight: 600; }
+.md input[type="checkbox"] { margin: 0 4px 0 0; vertical-align: middle; }
+
+.msg-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 14px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.msg-time { font-variant-numeric: tabular-nums; }
+
+/* A resumed answer is two bubbles; one small mark, not a banner, says where
+   the interruption happened. */
+.msg-tag {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+/* A sentence said mid-turn that the host has not confirmed yet: an ordinary
+   user bubble, stacked under the transcript, saying what it is waiting for. */
+.msg-tag[data-state="sending"] { color: var(--accent); }
+.msg-tag[data-state="failed"] { color: var(--warn); }
+.msg-tag[data-state="unconfirmed"] { color: var(--warn); font-style: italic; }
+
+.outbox { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+
+.outbox-retry {
+  padding: 2px 9px;
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.outbox-retry:hover { color: var(--fg); border-color: var(--muted); }
+.outbox-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.msg-copy {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.msg-copy:hover { color: var(--fg); }
+.msg-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.msg-copy[data-state="copied"] { color: var(--ok); }
+.msg-copy[data-state="failed"] { color: var(--warn); }
+
+/* A stopped turn keeps its half-written answer; this is the one way back. */
+.turn-resume {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.turn-resume:hover { color: var(--fg); border-color: var(--muted); }
+.turn-resume:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.msg.notice { color: var(--warn); border: 1px dashed var(--warn); font-size: 13px; }
+
+.thinking-dot { color: var(--muted); letter-spacing: 2px; }
+
+.error { margin: 0 14px 8px; color: var(--warn); font-size: 13px; }
+
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 12px 14px;
+  border-top: 1px solid var(--line);
+}
+
+/* Two stacked actions with one fixed width: swapping the label between 发送 and
+   插话 does not resize the column, and 停止 stays in place while idle. */
+.composer-actions { flex: none; display: flex; flex-direction: column; gap: 6px; width: 88px; }
+
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 0;
+}
+.composer-image { position: relative; display: inline-flex; }
+.composer-image img {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+.composer-image button {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--fg);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+.composer-note { color: var(--muted); font-size: 12px; }
+.composer-note.warn { color: var(--warn); }
+
+/* The raw block a context row opens onto: exactly what the model read. */
+.context-text {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.msg-image {
+  max-width: 180px;
+  max-height: 140px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+
+.composer textarea {
+  flex: 1;
+  resize: none;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+}
+
+.composer button {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-radius: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.composer button:disabled { opacity: 0.45; cursor: default; }
+.composer .stop { background: transparent; color: var(--danger); border-color: var(--danger); }
+
+.sessions { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px; }
+.sessions-head { flex: none; display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; color: var(--muted); font-size: 13px; }
+.sessions-search { flex: none; margin-bottom: 10px; }
+.sessions-search input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+.sessions-search input:focus { outline: none; border-color: var(--accent); }
+.sessions-search input::placeholder { color: var(--muted); }
+.sessions-empty { flex: none; margin: 4px 2px; color: var(--muted); font-size: 13px; }
+.sessions-note {
+  flex: none;
+  margin: 0 0 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.4;
+}
+/* The list is the only part that scrolls: the search field stays put. */
+.sessions-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.sessions li { position: relative; display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--line); padding: 2px 0 2px 8px; }
+.sessions li:first-child { border-top: 0; }
+.sessions li.on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.sessions button { background: transparent; color: inherit; border: 0; font: inherit; cursor: pointer; text-align: left; }
+.pick { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 6px 8px; }
+.pick strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A session with a turn in flight: a breathing lamp, matching the job rows. */
+.session-run-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.pick span { color: var(--muted); font-size: 12px; }
+.pick:disabled { cursor: default; opacity: 0.65; }
+.pick .session-format { color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A row's menu: the button, and the one bubble it opens. */
+.row-actions { position: relative; flex: none; display: flex; align-items: center; }
+.session-more {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+}
+.session-more:hover { color: var(--fg); background: var(--line); }
+.session-more[aria-expanded="true"] { color: var(--fg); background: var(--line); }
+.session-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 3;
+  min-width: 208px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+.session-menu[data-flip] { top: auto; bottom: calc(100% + 6px); }
+.session-menu-id {
+  margin: 2px 8px 6px;
+  color: var(--muted);
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-menu-ask { margin: 2px 8px 6px; color: var(--fg); font-size: 13px; line-height: 1.45; }
+.session-menu-input {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+.session-menu-input:focus { outline: none; border-color: var(--accent); }
+.session-menu-row { display: flex; gap: 6px; }
+.session-menu-row .session-menu-item { flex: 1; text-align: center; }
+.session-menu-item { padding: 6px 8px; border-radius: 6px; font-size: 13px; }
+.session-menu-item:hover { background: var(--line); }
+.session-menu-item:disabled { opacity: 0.4; cursor: default; }
+.session-menu-item:disabled:hover { background: transparent; }
+.session-menu-item.danger { color: var(--danger); }
+.session-menu-item[data-state="copied"] { color: var(--ok); }
+.session-menu-item[data-state="failed"] { color: var(--warn); }
+
+/* One turn: user line, foldable process, answer, usage. */
+.turn { display: flex; flex-direction: column; gap: 8px; }
+
+/* `clip`, not `hidden`: hidden would become the header's scroll container and
+   the sticky turn header would never pin to the conversation's scrollport. */
+.turn-process {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  overflow: clip;
+}
+
+.turn-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.turn-head:hover { color: var(--fg); }
+
+/* An open process keeps its header on screen while its rows scroll under it;
+   the opaque fill masks the text passing beneath. */
+.turn-process[data-open] > .turn-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--card);
+}
+
+.turn-state {
+  flex: none;
+  width: 10px;
+  color: var(--ok);
+  font-size: 11px;
+  line-height: 1;
+  text-align: center;
+}
+
+.turn-state[data-status="running"] { color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+.turn-state[data-status="pending"] { color: var(--warn); }
+.turn-state[data-status="stopped"],
+.turn-state[data-status="failed"] { color: var(--warn); }
+
+.turn-label { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; white-space: nowrap; }
+/* State, duration and step count never shrink; only the tool list gives way. */
+.turn-label-part { flex: none; }
+.turn-label-part + .turn-label-part { border-left: 1px solid var(--line); margin-left: 6px; padding-left: 6px; }
+.turn-label-part[data-kind="tools"] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.turn-chevron { transition: transform 120ms ease; }
+.turn-chevron[data-open] { transform: rotate(180deg); }
+
+.turn-rows {
+  padding: 4px 10px 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.turn-usage { margin: 0; color: var(--muted); font-size: 12px; }
+
+/* The live clock under the process rows; it exists only while the turn runs. */
+.turn-clock {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-clock-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.turn-clock-dots { letter-spacing: 2px; }
+
+/* One process row: icon, title, one-line summary, chevron. */
+.row { display: flex; flex-direction: column; }
+
+.row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 24px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.row-head:hover { color: var(--fg); }
+
+/* The innermost open block owns the pinned band: a row header ranks above the
+   turn header it covers and spans the whole band, so a click on the pinned
+   header never falls through to the turn header behind it. */
+.row[data-open] > .row-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  width: auto;
+  margin: 0 -10px;
+  padding: 2px 10px;
+  background: var(--card);
+}
+
+.row-icon { flex: none; width: 1em; text-align: center; color: var(--muted); }
+.row-icon[data-tone="think"] { color: var(--accent); }
+.row-icon[data-status="running"] { color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+.row-icon[data-status="ok"] { color: var(--ok); }
+.row-icon[data-status="failed"] { color: var(--warn); }
+
+.row-title { flex: none; color: var(--fg); font-weight: 400; }
+.row-sep { flex: none; color: var(--muted); }
+.row-summary {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.row-meta { flex: none; color: var(--muted); }
+.row-chevron { flex: none; color: var(--muted); transition: transform 120ms ease; }
+.row-chevron[data-open] { transform: rotate(180deg); }
+
+.row-body { padding: 2px 0 6px 20px; display: flex; flex-direction: column; gap: 6px; }
+.row-body pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--muted);
+  font-size: 12px;
+  max-height: 240px;
+  overflow: auto;
+}
+.row-body .row-live { color: var(--fg); max-height: 220px; overflow: auto; }
+.row-body .row-code { color: var(--fg); }
+.row-body pre[data-tone="warn"] { color: var(--warn); }
+.row-meta { margin: 0; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.row-meta-fact { display: flex; align-items: center; gap: 6px; }
+.row-meta-fact .row-meta-label + .row-meta-text {
+  border-left: 1px solid var(--line);
+  padding-left: 6px;
+}
+.row-raw { color: var(--muted); font-size: 11px; }
+.row-raw > summary { cursor: pointer; }
+.row-raw > summary:hover { color: var(--fg); }
+.row-raw > pre { margin-top: 4px; max-height: 200px; overflow: auto; }
+.row-image { max-width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.row-section { display: flex; flex-direction: column; gap: 2px; }
+.row-caption { color: var(--muted); font-size: 11px; }
+.row-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+/* ---- background tasks -------------------------------------------------- */
+
+.jobs { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.jobs-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.jobs-clear, .job-stop {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 7px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.jobs-clear:hover, .job-stop:hover { color: var(--fg); }
+.jobs-clear[data-armed] { color: var(--danger); border-color: var(--danger); }
+.jobs-clear:disabled, .job-stop:disabled { opacity: 0.55; cursor: default; }
+.jobs-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.jobs-section {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 2px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11px;
+}
+.jobs-empty { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+/* `flex: none` keeps a row at its content height. Without it the rows are flex
+   items in the scrolling column and `overflow: hidden` drops their automatic
+   minimum size to zero, so a full list squashes every row — including an
+   expanded one — to fit instead of overflowing, and the list never scrolls. */
+.job { flex: none; border-top: 1px solid var(--line); }
+.jobs-section + .job { border-top: 0; }
+.job-line { display: flex; align-items: flex-start; gap: 4px; padding-right: 6px; }
+.job-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.job-main:hover { background: color-mix(in srgb, var(--fg) 4%, transparent); }
+.job-headline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.job-dot {
+  flex: none;
+  width: 10px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  text-align: center;
+}
+.job[data-status="running"] .job-dot { color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+.job[data-status="stopping"] .job-dot { color: var(--warn); }
+.job[data-status="exited"] .job-dot { color: var(--ok); }
+.job[data-status="stopped"] .job-dot,
+.job[data-status="failed"] .job-dot { color: var(--danger); }
+.job-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font-size: 12.5px;
+}
+.job-command {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.job-source { color: var(--muted); font-size: 10.5px; }
+.job-tag {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.job-detail { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.job-chevron { flex: none; color: var(--muted); font-size: 11px; transition: transform 120ms ease; }
+.job-chevron[data-open] { transform: rotate(180deg); }
+.job-stop { flex: none; margin-top: 7px; padding: 3px 8px; font-size: 11px; }
+.job-stop[data-phase="armed"] { color: var(--danger); border-color: var(--danger); }
+.job-stop[data-phase="failed"] { color: var(--danger); }
+.job-output { border-top: 1px solid var(--line); }
+.job-full {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.job-command-full {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+.job-id {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+}
+.job-log {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.job-gap { margin: 0; padding: 6px 8px; color: var(--muted); font-size: 11px; }
+
+/* A shell result that left a process running, under its tool row. */
+.row-background {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px 20px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.row-background code { font-size: 11px; color: var(--fg); }
+.row-background button {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.row-background button:hover { border-color: var(--accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  .job-chevron { transition: none; }
+  .turn-clock-dot { animation: none; }
+}

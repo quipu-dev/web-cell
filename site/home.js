@@ -1,0 +1,267 @@
+/**
+ * The homepage: cell list, machine model config, and a simple OPFS file
+ * browser. It never imports cell code; it is the external repair entry.
+ */
+import * as opfs from "./opfs.js";
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+}
+
+export async function renderHome(container, actions) {
+  container.innerHTML = `
+    <div class="top">
+      <h1>Softlet</h1>
+      <span class="hint">纯前端细胞：数据在浏览器 OPFS 里，源码可被 agent 自己修改</span>
+      <button id="new-cell" type="button">新建 cell</button>
+      <button id="import-cell" type="button">导入</button>
+      <input id="import-file" type="file" accept=".json,application/json" hidden>
+      <button id="toggle-machine" type="button">模型配置</button>
+    </div>
+    <section id="machine-section" hidden>
+      <h2>模型配置（这台浏览器）</h2>
+      <div class="panel">
+        <label>Base URL <input id="machine-base-url" type="text" placeholder="https://api.deepseek.com"></label>
+        <label>模型 <input id="machine-model" type="text" placeholder="deepseek-flash"></label>
+        <label>API Key <input id="machine-key" type="password" placeholder="sk-..."></label>
+        <div><button id="save-machine" type="button">保存</button> <span id="machine-note" class="empty"></span></div>
+        <div class="empty">密钥只存在这台浏览器的本地存储里，不进细胞目录、不随导出包走。</div>
+      </div>
+    </section>
+    <section>
+      <h2>细胞</h2>
+      <div id="cell-list" class="cells"></div>
+    </section>
+    <section id="files-section">
+      <h2>文件（OPFS）</h2>
+      <div class="files-layout">
+        <div id="file-tree" class="tree"></div>
+        <div class="editor">
+          <div id="file-path" class="path">未选择文件</div>
+          <textarea id="file-editor" spellcheck="false"></textarea>
+          <div class="actions">
+            <button id="file-save" type="button">保存</button>
+            <button id="file-delete" type="button" class="danger">删除</button>
+            <button id="file-new" type="button">新建文件</button>
+            <button id="file-upload" type="button">上传</button>
+            <input id="file-upload-input" type="file" hidden>
+            <button id="file-download" type="button">下载</button>
+            <button id="file-refresh" type="button">刷新</button>
+            <span id="file-note" class="empty"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+  `;
+
+  const $ = (sel) => container.querySelector(sel);
+
+  // ---------- machine config ----------
+  const machine = actions.getMachine();
+  $("#machine-base-url").value = machine.baseURL;
+  $("#machine-model").value = machine.model;
+  $("#machine-key").value = machine.apiKey;
+  $("#toggle-machine").addEventListener("click", () => {
+    const section = $("#machine-section");
+    section.hidden = !section.hidden;
+  });
+  $("#save-machine").addEventListener("click", () => {
+    actions.setMachine({
+      baseURL: $("#machine-base-url").value.trim() || "https://api.deepseek.com",
+      model: $("#machine-model").value.trim() || "deepseek-flash",
+      apiKey: $("#machine-key").value.trim()
+    });
+    $("#machine-note").textContent = "已保存";
+    setTimeout(() => {
+      const note = container.querySelector("#machine-note");
+      if (note) note.textContent = "";
+    }, 1500);
+  });
+
+  // ---------- cells ----------
+  async function refreshCells() {
+    const listEl = $("#cell-list");
+    listEl.innerHTML = "";
+    let entries = [];
+    try {
+      entries = (await opfs.list("cells")).filter((entry) => entry.kind === "dir");
+    } catch {
+      entries = [];
+    }
+    if (entries.length === 0) {
+      listEl.innerHTML = `<div class="empty">还没有 cell。点「新建 cell」从模板铸一个。</div>`;
+      return;
+    }
+    for (const entry of entries) {
+      let name = entry.name;
+      try {
+        const identity = JSON.parse(await opfs.readText(`cells/${entry.name}/agent.json`));
+        if (typeof identity.name === "string" && identity.name !== "") name = identity.name;
+      } catch {
+        // name falls back to id
+      }
+      const card = document.createElement("div");
+      card.className = "cell-card";
+      card.innerHTML = `
+        <span class="name">${escapeHtml(name)}</span>
+        <span class="id">${escapeHtml(entry.name)}</span>
+        <span class="spacer"></span>
+        <button data-act="open" type="button">打开</button>
+        <button data-act="files" type="button">文件</button>
+        <button data-act="export" type="button">导出</button>
+        <button data-act="delete" type="button" class="danger">删除</button>
+      `;
+      card.querySelector('[data-act="open"]').addEventListener("click", () => actions.openCell(entry.name));
+      card.querySelector('[data-act="files"]').addEventListener("click", () => {
+        $("#files-section").scrollIntoView({ behavior: "smooth" });
+        void selectFile(`cells/${entry.name}/agent.json`);
+      });
+      card.querySelector('[data-act="export"]').addEventListener("click", () => void actions.exportCell(entry.name, name));
+      card.querySelector('[data-act="delete"]').addEventListener("click", async () => {
+        if (!confirm(`删除 cell「${name}」及其全部记忆？`)) return;
+        await actions.deleteCell(entry.name);
+        await refreshCells();
+        await renderTree();
+      });
+      listEl.appendChild(card);
+    }
+  }
+
+  $("#new-cell").addEventListener("click", async () => {
+    const name = prompt("新 cell 的名字", "my-cell");
+    if (name === null) return;
+    await actions.createCell(name.trim() || "cell");
+  });
+  $("#import-cell").addEventListener("click", () => $("#import-file").click());
+  $("#import-file").addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    await actions.importCell(file);
+    event.target.value = "";
+    await refreshCells();
+    await renderTree();
+  });
+
+  // ---------- file browser ----------
+  const treeEl = $("#file-tree");
+  const editorEl = $("#file-editor");
+  const pathEl = $("#file-path");
+  const noteEl = $("#file-note");
+  let selectedPath = "";
+  let selectedKind = "";
+
+  function note(text) {
+    noteEl.textContent = text;
+    setTimeout(() => {
+      if (noteEl.textContent === text) noteEl.textContent = "";
+    }, 2500);
+  }
+
+  async function selectFile(path) {
+    try {
+      const text = await opfs.readText(path);
+      selectedPath = path;
+      selectedKind = "file";
+      pathEl.textContent = path;
+      editorEl.value = text;
+      for (const node of treeEl.querySelectorAll(".node.selected")) node.classList.remove("selected");
+      const node = [...treeEl.querySelectorAll(".node")].find((el) => el.dataset.path === path);
+      if (node) node.classList.add("selected");
+    } catch (error) {
+      note(`打不开：${error.message}`);
+    }
+  }
+
+  async function addDir(path, parent, depth) {
+    let entries = [];
+    try {
+      entries = await opfs.list(path);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const row = document.createElement("div");
+      const full = `${path}/${entry.name}`;
+      row.className = `node ${entry.kind === "dir" ? "dir" : "file"}`;
+      row.style.paddingLeft = `${4 + depth * 12}px`;
+      row.dataset.path = full;
+      row.dataset.kind = entry.kind;
+      row.textContent = `${entry.kind === "dir" ? "▸" : "·"} ${entry.name}`;
+      parent.appendChild(row);
+      if (entry.kind === "dir") {
+        let childBox = null;
+        row.addEventListener("click", async () => {
+          if (childBox !== null) {
+            childBox.remove();
+            childBox = null;
+            row.textContent = `▸ ${entry.name}`;
+            return;
+          }
+          childBox = document.createElement("div");
+          parent.insertBefore(childBox, row.nextSibling);
+          await addDir(full, childBox, depth + 1);
+          row.textContent = `▾ ${entry.name}`;
+        });
+      } else {
+        row.addEventListener("click", () => void selectFile(full));
+      }
+    }
+  }
+
+  async function renderTree() {
+    treeEl.innerHTML = "";
+    await addDir("cells", treeEl, 0);
+  }
+
+  $("#file-save").addEventListener("click", async () => {
+    if (selectedPath === "" || selectedKind !== "file") return note("先选一个文件");
+    await opfs.writeText(selectedPath, editorEl.value);
+    note("已保存");
+  });
+  $("#file-delete").addEventListener("click", async () => {
+    if (selectedPath === "") return note("先选一个文件");
+    if (!confirm(`删除 ${selectedPath}？`)) return;
+    await opfs.remove(selectedPath);
+    selectedPath = "";
+    pathEl.textContent = "未选择文件";
+    editorEl.value = "";
+    await renderTree();
+    await refreshCells();
+  });
+  $("#file-new").addEventListener("click", async () => {
+    const path = prompt("新文件路径（从 cells/ 开始）", "cells/");
+    if (path === null || path.trim() === "") return;
+    await opfs.writeText(path.trim(), "");
+    await renderTree();
+    await selectFile(path.trim());
+  });
+  $("#file-upload").addEventListener("click", () => $("#file-upload-input").click());
+  $("#file-upload-input").addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const base = selectedPath.includes("/") ? selectedPath.slice(0, selectedPath.lastIndexOf("/")) : "cells";
+    const target = prompt("写到哪个路径？", `${base}/${file.name}`);
+    event.target.value = "";
+    if (target === null || target.trim() === "") return;
+    await opfs.writeText(target.trim(), await file.text());
+    await renderTree();
+    await selectFile(target.trim());
+  });
+  $("#file-download").addEventListener("click", () => {
+    if (selectedPath === "" || selectedKind !== "file") return note("先选一个文件");
+    const blob = new Blob([editorEl.value], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = selectedPath.split("/").pop() ?? "file.txt";
+    link.click();
+    URL.revokeObjectURL(url);
+  });
+  $("#file-refresh").addEventListener("click", async () => {
+    await renderTree();
+    await refreshCells();
+  });
+
+  await refreshCells();
+  await renderTree();
+}

@@ -1,0 +1,391 @@
+/**
+ * End-to-end probe: static server + stub model + headless Chrome over CDP.
+ *
+ * Proves the vertical slice without a real model:
+ *  1. create a cell from the template (OPFS);
+ *  2. a turn whose tool calls write src/stage/App.tsx and apply -> the stage
+ *     re-renders the new component after the turn;
+ *  3. the js tool runs in a Worker, calls write() over the port, persists a file;
+ *  4. a broken source fails apply, the old stage keeps rendering;
+ *  5. a page reload keeps the cell, its source and its session in OPFS.
+ */
+import { spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { readFile, rm, mkdir } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const siteDir = join(root, "dist", "site");
+const profileDir = join(root, ".tmp", "probe-profile");
+
+const SITE_PORT = 18130;
+const MODEL_PORT = 18131;
+const CDP_PORT = 19223;
+
+const CSP =
+  "default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src *; font-src 'self'";
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".wasm": "application/wasm"
+};
+
+function startSite() {
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, `http://127.0.0.1:${SITE_PORT}`);
+      let path = decodeURIComponent(url.pathname);
+      if (path === "/") path = "/index.html";
+      const file = join(siteDir, path);
+      const data = await readFile(file);
+      const ext = path.slice(path.lastIndexOf("."));
+      res.writeHead(200, {
+        "content-type": MIME[ext] ?? "application/octet-stream",
+        "content-security-policy": CSP,
+        "cache-control": "no-cache"
+      });
+      res.end(data);
+    } catch {
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("not found");
+    }
+  });
+  return new Promise((resolveServer) => server.listen(SITE_PORT, "127.0.0.1", () => resolveServer(server)));
+}
+
+const STAGE_HELLO = `export default function Stage(_props: { cell: unknown }) {
+  return <div style={{ padding: 24, fontSize: 20 }}>Hello from the cell</div>;
+}
+`;
+
+function sse(res, events) {
+  res.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache",
+    "access-control-allow-origin": "*"
+  });
+  for (const event of events) res.write(`data: ${JSON.stringify(event)}\n\n`);
+  res.write("data: [DONE]\n\n");
+  res.end();
+}
+
+function toolCallEvents(calls) {
+  return [
+    {
+      choices: [
+        {
+          index: 0,
+          delta: {
+            tool_calls: calls.map((call, index) => ({
+              index,
+              id: `call_${index}_${Math.random().toString(16).slice(2, 8)}`,
+              type: "function",
+              function: { name: call.name, arguments: JSON.stringify(call.args) }
+            }))
+          }
+        }
+      ]
+    },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }
+  ];
+}
+
+function textEvents(text) {
+  return [
+    { choices: [{ index: 0, delta: { content: text } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } }
+  ];
+}
+
+function startModel() {
+  const server = createServer(async (req, res) => {
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "POST, OPTIONS",
+        "access-control-allow-headers": "authorization, content-type"
+      });
+      res.end();
+      return;
+    }
+    if (req.method !== "POST" || !req.url.startsWith("/chat/completions")) {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const messages = body.messages ?? [];
+    const last = messages[messages.length - 1];
+    if (last && last.role === "tool") {
+      sse(res, textEvents("完成。"));
+      return;
+    }
+    const text = typeof last?.content === "string" ? last.content : "";
+    if (text.includes("hello")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_HELLO } },
+          { name: "apply", args: {} }
+        ])
+      );
+      return;
+    }
+    if (text.includes("js 写")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "js", args: { code: 'await write("data/probe.txt", String(2 + 2)); log("wrote file"); return "ok";' } }
+        ])
+      );
+      return;
+    }
+    if (text.includes("修好")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "write", args: { path: "src/stage/App.tsx", content: STAGE_HELLO } },
+          { name: "apply", args: {} }
+        ])
+      );
+      return;
+    }
+    if (text.includes("写坏")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "write", args: { path: "src/stage/App.tsx", content: "export default function Stage() { return <div>broken" } },
+          { name: "apply", args: {} }
+        ])
+      );
+      return;
+    }
+    sse(res, textEvents("好的。"));
+  });
+  return new Promise((resolveServer) => server.listen(MODEL_PORT, "127.0.0.1", () => resolveServer(server)));
+}
+
+async function waitForJson(url, timeoutMs = 15000) {
+  const start = Date.now();
+  for (;;) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return await res.json();
+    } catch {
+      // not up yet
+    }
+    if (Date.now() - start > timeoutMs) throw new Error(`timeout fetching ${url}`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+class Cdp {
+  constructor(ws) {
+    this.ws = ws;
+    this.next = 1;
+    this.pending = new Map();
+    this.events = [];
+    ws.addEventListener("message", (event) => {
+      const message = JSON.parse(String(event.data));
+      if (message.method === "Runtime.consoleAPICalled") {
+        const args = (message.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" ");
+        this.events.push(`console.${message.params.type}: ${args}`);
+      }
+      if (message.method === "Runtime.exceptionThrown") {
+        this.events.push(`exception: ${message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text}`);
+      }
+      if (message.id === undefined) return;
+      const waiter = this.pending.get(message.id);
+      if (!waiter) return;
+      this.pending.delete(message.id);
+      if (message.error) waiter.reject(new Error(JSON.stringify(message.error)));
+      else waiter.resolve(message.result);
+    });
+  }
+  send(method, params = {}) {
+    const id = this.next++;
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return new Promise((resolveSend, reject) => this.pending.set(id, { resolve: resolveSend, reject }));
+  }
+  async evaluate(expression) {
+    const result = await this.send("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true
+    });
+    if (result.exceptionDetails) {
+      const detail = result.exceptionDetails.exception?.description ?? JSON.stringify(result.exceptionDetails);
+      throw new Error(`evaluate failed: ${detail}`);
+    }
+    return result.result?.value;
+  }
+}
+
+async function waitFor(cdp, description, expression, timeoutMs = Number(process.env.PROBE_TIMEOUT ?? 90000)) {
+  const start = Date.now();
+  for (;;) {
+    let value;
+    try {
+      value = await cdp.evaluate(expression);
+    } catch {
+      value = undefined;
+    }
+    if (value) return value;
+    if (Date.now() - start > timeoutMs) throw new Error(`timeout waiting for ${description}`);
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(`assertion failed: ${message}`);
+  console.log(`  ok: ${message}`);
+}
+
+async function main() {
+  await rm(profileDir, { recursive: true, force: true });
+  await mkdir(profileDir, { recursive: true });
+  const site = await startSite();
+  const model = await startModel();
+  const chrome = spawn(
+    "google-chrome",
+    [
+      "--headless=new",
+      "--no-sandbox",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      `--user-data-dir=${profileDir}`,
+      `--remote-debugging-port=${CDP_PORT}`,
+      `http://127.0.0.1:${SITE_PORT}/`
+    ],
+    { stdio: "ignore" }
+  );
+
+  let cdp;
+  try {
+    const targets = await waitForJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+    const page = targets.find((target) => target.type === "page");
+    if (!page) throw new Error("no page target");
+    const ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((resolveOpen, reject) => {
+      ws.addEventListener("open", resolveOpen, { once: true });
+      ws.addEventListener("error", reject, { once: true });
+    });
+    cdp = new Cdp(ws);
+    await cdp.send("Runtime.enable");
+    await cdp.send("Page.enable");
+
+    console.log("1. configure model + create cell");
+    await waitFor(cdp, "boot", "typeof window.__softlet === 'object'");
+    await cdp.evaluate(
+      `localStorage.setItem("webcell.machine", JSON.stringify({ baseURL: "http://127.0.0.1:${MODEL_PORT}", model: "stub", apiKey: "test-key" })); true`
+    );
+    await cdp.evaluate(`window.__softlet.createCell("probe")`);
+    await waitFor(cdp, "cell mounted", "!!window.__webCell && !!document.querySelector('.stage')");
+    const cellId = await cdp.evaluate("location.hash.split('/').pop()");
+    console.log(`  cell id: ${cellId}`);
+
+    console.log("2. turn 1: write stage + apply -> stage re-renders");
+    await cdp.evaluate(`window.__webCell.cell.send("把页面改成 hello")`);
+    await waitFor(
+      cdp,
+      "stage shows Hello from the cell",
+      `document.querySelector(".stage") && document.querySelector(".stage").textContent.includes("Hello from the cell")`
+    );
+    await waitFor(cdp, "turn 1 settled", "window.__webCell && window.__webCell.cell.running === false");
+    const turn1Done = await cdp.evaluate(`(async () => (await window.__webCell.cell.records()).some(r => r.type === "message/assistant" && r.data.text === "完成。"))()`);
+    assert(turn1Done, "final assistant text is recorded in the session");
+
+    console.log("3. turn 2: js tool runs in a Worker and writes a file");
+    await cdp.evaluate(`window.__webCell.cell.send("用 js 写一个文件")`);
+    await waitFor(
+      cdp,
+      "data/probe.txt == 4",
+      `(async () => {
+        try {
+          const root = await navigator.storage.getDirectory();
+          let dir = root;
+          for (const part of ["cells", ${JSON.stringify(cellId)}, "data"]) dir = await dir.getDirectoryHandle(part);
+          const handle = await dir.getFileHandle("probe.txt");
+          return (await (await handle.getFile()).text()) === "4";
+        } catch { return false; }
+      })()`
+    );
+    await waitFor(cdp, "turn 2 settled", "window.__webCell && window.__webCell.cell.running === false");
+    assert(true, "js tool wrote data/probe.txt through the host VFS");
+
+    console.log("4. turn 3: broken source fails apply, old stage keeps serving");
+    await cdp.evaluate(`window.__webCell.cell.send("写坏页面")`);
+    await waitFor(cdp, "turn 3 settled", "window.__webCell && window.__webCell.cell.running === false && !document.body.textContent.includes('正在运行')", 60000);
+    await waitFor(
+      cdp,
+      "apply failure recorded",
+      `(async () => (await window.__webCell.cell.records()).some(r => r.type === "tool/result" && r.data.name === "apply" && r.data.ok === false && String(r.data.preview).includes("构建失败")))()`
+    );
+    const stageAfterBreak = await cdp.evaluate(`document.querySelector(".stage").textContent`);
+    assert(stageAfterBreak.includes("Hello from the cell"), "stage still renders the last good generation");
+
+    console.log("4b. turn 4: agent repairs the source and applies");
+    await cdp.evaluate(`window.__webCell.cell.send("修好页面")`);
+    await waitFor(cdp, "turn 4 settled", "window.__webCell && window.__webCell.cell.running === false");
+    await waitFor(
+      cdp,
+      "stage repaired",
+      `document.querySelector(".stage") && document.querySelector(".stage").textContent.includes("Hello from the cell")`
+    );
+
+    console.log("5. reload keeps source, session and stage");
+    await cdp.send("Page.reload", { ignoreCache: true });
+    await waitFor(cdp, "cell remounted", "!!window.__webCell && !!document.querySelector('.stage')");
+    await waitFor(
+      cdp,
+      "stage after reload",
+      `document.querySelector(".stage").textContent.includes("Hello from the cell")`
+    );
+    const reloaded = await cdp.evaluate(`(async () => (await window.__webCell.cell.history()).some(item => item.kind === "user" && item.text === "把页面改成 hello"))()`);
+    assert(reloaded, "session history survived the reload");
+
+    console.log("6. homepage lists the cell and the file tree renders");
+    await cdp.evaluate(`location.hash = "#/"`);
+    await waitFor(cdp, "home rendered", `!!document.querySelector("#cell-list .cell-card")`);
+    await waitFor(cdp, "file tree rendered", `!!document.querySelector("#file-tree .node")`);
+    const home = await cdp.evaluate(`document.querySelector("#cell-list").textContent + " | " + document.querySelector("#file-tree").textContent`);
+    assert(home.includes("probe"), "home lists the cell");
+    assert(home.includes(cellId), "file browser shows the OPFS tree");
+
+    console.log("PASS");
+  } catch (error) {
+    console.error("PROBE FAILED:", error.message);
+    if (cdp) {
+      try {
+        const state = await cdp.evaluate(
+          `JSON.stringify({ hash: location.hash, error: document.querySelector("#cell-error")?.textContent ?? "", body: document.body.innerText.slice(0, 600) })`
+        );
+        console.error("page state:", state);
+      } catch {
+        // ignore
+      }
+      console.error("events:", cdp.events.slice(-20).join("\n"));
+    }
+    process.exitCode = 1;
+  } finally {
+    try {
+      if (cdp) await cdp.send("Browser.close").catch(() => undefined);
+    } catch {
+      // ignore
+    }
+    chrome.kill("SIGKILL");
+    site.close();
+    model.close();
+    await rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+await main();

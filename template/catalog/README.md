@@ -1,0 +1,7 @@
+# 能力地图
+
+一个能力一个 Markdown 文件，第一行写 `description:`；正文按需阅读。这个细胞的目录：
+
+- `stage.md`：页面正文（`src/stage/App.tsx`），agent 长出来的界面住这里。
+- `shell.md`：对话面板外壳（`src/shell/`），harness 的一部分，可改。
+- `apply.md`：`apply` 的校验、构建、快照与热替换。
