@@ -137,6 +137,25 @@ section h2 {
   font-size: 13px;
 }
 
+.status {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  font-size: 13px;
+}
+
+.status[data-tone="busy"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.status[data-tone="error"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .files-layout {
   display: grid;
   grid-template-columns: 280px 1fr;

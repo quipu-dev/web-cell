@@ -102,13 +102,28 @@ export async function move(from, to) {
   const targetDir = await dirOf(toParts.slice(0, -1), true);
   const targetName = toParts[toParts.length - 1];
   let handle;
+  let isDir = false;
   try {
     handle = await sourceDir.getDirectoryHandle(sourceName);
+    isDir = true;
   } catch {
     handle = await sourceDir.getFileHandle(sourceName);
   }
-  if (typeof handle.move !== "function") throw new Error("这个浏览器不支持 OPFS 重命名");
-  await handle.move(targetDir, targetName);
+  if (typeof handle.move === "function") {
+    await handle.move(targetDir, targetName);
+    return;
+  }
+  // Browsers without OPFS rename: copy the tree (or file) and remove the source.
+  if (isDir) {
+    const tree = await readTree(from);
+    for (const [relative, text] of Object.entries(tree)) {
+      await writeText(`${to}/${relative}`, text);
+    }
+    await remove(from);
+  } else {
+    await writeText(to, await readText(from));
+    await remove(from);
+  }
 }
 
 /** Every file under `path`, as { relative, text }. */

@@ -82,7 +82,7 @@ async function loadVendor(cellId) {
     try {
       text = await opfs.readText(`cells/${cellId}/vendor/${name}`);
     } catch {
-      throw new Error(`缺少 cells/${cellId}/vendor/${name}（回主页对该 cell 点「修复」）`);
+      throw new Error(`缺少 cells/${cellId}/vendor/${name}：这个 cell 的闭包不完整（可用主页文件浏览器查看）`);
     }
     const pairs = Object.entries(VENDOR_TOKENS).sort((a, b) => b[0].length - a[0].length);
     for (const [token, dep] of pairs) {
@@ -238,52 +238,56 @@ async function openCell(cellId) {
 
 // ---------- create / import / export ----------
 
-async function writeTemplate(id) {
+async function writeTemplate(base, onProgress) {
   const manifest = JSON.parse(await fetchText("/template-manifest.json"));
-  for (const path of manifest.files) {
-    await opfs.writeText(`cells/${id}/${path}`, await fetchText(`/template/${path}`));
-  }
   const vendorManifest = JSON.parse(await fetchText("/vendor-manifest.json"));
-  for (const file of vendorManifest.files) {
-    await opfs.writeText(`cells/${id}/vendor/${file}`, await fetchText(`/vendor/${file}`));
+  const total = manifest.files.length + vendorManifest.files.length;
+  let done = 0;
+  const step = () => {
+    done += 1;
+    onProgress?.({ done, total });
+  };
+  for (const path of manifest.files) {
+    await opfs.writeText(`${base}/${path}`, await fetchText(`/template/${path}`));
+    step();
   }
-  await opfs.writeText(`cells/${id}/deps.json`, "{}\n");
+  for (const file of vendorManifest.files) {
+    await opfs.writeText(`${base}/vendor/${file}`, await fetchText(`/vendor/${file}`));
+    step();
+  }
+  await opfs.writeText(`${base}/deps.json`, "{}\n");
 }
 
-async function createCell(name) {
+async function createCell(name, onProgress) {
   const id = crypto.randomUUID();
+  const temp = `cells/.creating-${id}`;
   try {
-    await writeTemplate(id);
-    const agent = JSON.parse(await opfs.readText(`cells/${id}/agent.json`));
+    await writeTemplate(temp, onProgress);
+    const agent = JSON.parse(await opfs.readText(`${temp}/agent.json`));
     agent.id = id;
     agent.name = name;
-    await opfs.writeText(`cells/${id}/agent.json`, `${JSON.stringify(agent, null, 2)}\n`);
+    await opfs.writeText(`${temp}/agent.json`, `${JSON.stringify(agent, null, 2)}\n`);
+    await opfs.move(temp, `cells/${id}`);
   } catch (error) {
-    await opfs.remove(`cells/${id}`).catch(() => undefined);
+    await opfs.remove(temp).catch(() => undefined);
     throw error;
   }
   location.hash = `#/cell/${id}`;
 }
 
-/** External repair from the site's own template: fill missing files, always refresh vendor. */
-async function repairCell(id) {
-  const manifest = JSON.parse(await fetchText("/template-manifest.json"));
-  const vendorManifest = JSON.parse(await fetchText("/vendor-manifest.json"));
-  let added = 0;
-  for (const path of manifest.files) {
-    if (await opfs.exists(`cells/${id}/${path}`)) continue;
-    await opfs.writeText(`cells/${id}/${path}`, await fetchText(`/template/${path}`));
-    added += 1;
+/** Drop half-written cells left by a refresh during creation. */
+async function cleanupCreating() {
+  let entries = [];
+  try {
+    entries = await opfs.list("cells");
+  } catch {
+    return;
   }
-  for (const file of vendorManifest.files) {
-    await opfs.writeText(`cells/${id}/vendor/${file}`, await fetchText(`/vendor/${file}`));
-    added += 1;
+  for (const entry of entries) {
+    if (entry.kind === "dir" && entry.name.startsWith(".creating-")) {
+      await opfs.remove(`cells/${entry.name}`).catch(() => undefined);
+    }
   }
-  if (!(await opfs.exists(`cells/${id}/deps.json`))) {
-    await opfs.writeText(`cells/${id}/deps.json`, "{}\n");
-    added += 1;
-  }
-  return added;
 }
 
 async function exportCell(id, name) {
@@ -332,7 +336,6 @@ const actions = {
     location.hash = `#/cell/${encodeURIComponent(id)}`;
   },
   createCell,
-  repairCell,
   importCell,
   exportCell,
   deleteCell
@@ -346,7 +349,7 @@ function route() {
     disposeCurrent();
     cellEl.hidden = true;
     homeEl.hidden = false;
-    void renderHome(homeEl, actions);
+    void cleanupCreating().then(() => renderHome(homeEl, actions));
   }
 }
 
@@ -355,7 +358,7 @@ document.getElementById("cell-back").addEventListener("click", () => {
 });
 
 // A small debug hook for probes and the console (create/export/import cells).
-window.__softlet = { createCell, repairCell, importCell, exportCell, deleteCell, openCell, getMachine, setMachine, debug: () => current };
+window.__softlet = { createCell, importCell, exportCell, deleteCell, openCell, getMachine, setMachine, debug: () => current };
 
 window.addEventListener("hashchange", route);
 route();

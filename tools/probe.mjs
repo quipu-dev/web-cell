@@ -360,20 +360,30 @@ async function main() {
     assert(home.includes("probe"), "home lists the cell");
     assert(home.includes(cellId), "file browser shows the OPFS tree");
 
-    console.log("7. repair restores a missing vendor from the site template");
-    const removed = await cdp.evaluate(`(async () => {
+    console.log("7. a half-written cell is hidden and cleaned up");
+    await cdp.evaluate(`(async () => {
       const root = await navigator.storage.getDirectory();
       const cells = await root.getDirectoryHandle("cells");
-      const cell = await cells.getDirectoryHandle(${JSON.stringify(cellId)});
-      await cell.removeEntry("vendor", { recursive: true });
+      await cells.getDirectoryHandle(".creating-test", { create: true });
       return true;
     })()`);
-    assert(removed === true, "vendor directory removed");
-    const added = await cdp.evaluate(`window.__softlet.repairCell(${JSON.stringify(cellId)})`);
-    assert(added > 0, `repair wrote ${added} files back`);
     await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
-    await waitFor(cdp, "cell remounts after repair", "!!window.__webCell && !!document.querySelector('.stage')");
-    await waitFor(cdp, "stage after repair", `document.querySelector(".stage").textContent.includes("Hello from the cell")`);
+    await waitFor(cdp, "cell view active", `document.getElementById("cell").hidden === false`);
+    await cdp.evaluate(`location.hash = "#/"`);
+    await waitFor(cdp, "home rendered again", `!!document.querySelector("#home-status") && !!document.querySelector("#cell-list .cell-card")`);
+    await waitFor(
+      cdp,
+      "leftover temp cleaned",
+      `(async () => {
+        const root = await navigator.storage.getDirectory();
+        const cells = await root.getDirectoryHandle("cells");
+        for await (const [name] of cells.entries()) if (name === ".creating-test") return false;
+        return true;
+      })()`
+    );
+    assert(true, "a leftover .creating-* directory is removed on returning home");
+    const listText = await cdp.evaluate(`document.querySelector("#cell-list").textContent`);
+    assert(!listText.includes(".creating-"), "hidden temp cells never show in the list");
 
     console.log("PASS");
   } catch (error) {

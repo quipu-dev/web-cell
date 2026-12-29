@@ -28,6 +28,7 @@ export async function renderHome(container, actions) {
         <div class="empty">密钥只存在这台浏览器的本地存储里，不进细胞目录、不随导出包走。</div>
       </div>
     </section>
+    <div id="home-status" class="status" role="status" hidden></div>
     <section>
       <h2>细胞</h2>
       <div id="cell-list" class="cells"></div>
@@ -84,7 +85,7 @@ export async function renderHome(container, actions) {
     listEl.innerHTML = "";
     let entries = [];
     try {
-      entries = (await opfs.list("cells")).filter((entry) => entry.kind === "dir");
+      entries = (await opfs.list("cells")).filter((entry) => entry.kind === "dir" && !entry.name.startsWith("."));
     } catch {
       entries = [];
     }
@@ -108,7 +109,6 @@ export async function renderHome(container, actions) {
         <span class="spacer"></span>
         <button data-act="open" type="button">打开</button>
         <button data-act="files" type="button">文件</button>
-        <button data-act="repair" type="button">修复</button>
         <button data-act="export" type="button">导出</button>
         <button data-act="delete" type="button" class="danger">删除</button>
       `;
@@ -116,16 +116,6 @@ export async function renderHome(container, actions) {
       card.querySelector('[data-act="files"]').addEventListener("click", () => {
         $("#files-section").scrollIntoView({ behavior: "smooth" });
         void selectFile(`cells/${entry.name}/agent.json`);
-      });
-      card.querySelector('[data-act="repair"]').addEventListener("click", async () => {
-        try {
-          const added = await actions.repairCell(entry.name);
-          alert(`已从站点模板补齐 ${added} 个文件。`);
-        } catch (error) {
-          alert(`修复失败：${error.message}`);
-        }
-        await refreshCells();
-        await renderTree();
       });
       card.querySelector('[data-act="export"]').addEventListener("click", () => void actions.exportCell(entry.name, name));
       card.querySelector('[data-act="delete"]').addEventListener("click", async () => {
@@ -138,15 +128,51 @@ export async function renderHome(container, actions) {
     }
   }
 
-  $("#new-cell").addEventListener("click", async () => {
+  const statusEl = $("#home-status");
+  const newCellButton = $("#new-cell");
+  let creating = false;
+
+  function showStatus(text, tone) {
+    statusEl.textContent = text;
+    statusEl.dataset.tone = tone ?? "info";
+    statusEl.hidden = false;
+  }
+  function hideStatus() {
+    statusEl.hidden = true;
+    statusEl.textContent = "";
+  }
+  const beforeUnload = (event) => {
+    event.preventDefault();
+    event.returnValue = "";
+  };
+
+  newCellButton.addEventListener("click", async () => {
+    if (creating) return;
     const name = prompt("新 cell 的名字", "my-cell");
     if (name === null) return;
+    creating = true;
+    newCellButton.disabled = true;
+    showStatus(`正在创建 cell「${name.trim() || "cell"}」… 请不要刷新或关闭页面`, "busy");
+    window.addEventListener("beforeunload", beforeUnload);
     try {
-      await actions.createCell(name.trim() || "cell");
-    } catch (error) {
-      alert(`新建 cell 失败：${error.message}`);
+      await actions.createCell(name.trim() || "cell", (progress) => {
+        showStatus(
+          `正在创建 cell「${name.trim() || "cell"}」… 已写入 ${progress.done}/${progress.total} 个文件，请不要刷新或关闭页面`,
+          "busy"
+        );
+      });
+      // createCell navigates to the new cell on success; if we are still here it failed to route.
       await refreshCells();
       await renderTree();
+      hideStatus();
+    } catch (error) {
+      showStatus(`新建 cell 失败：${error.message}`, "error");
+      await refreshCells();
+      await renderTree();
+    } finally {
+      creating = false;
+      newCellButton.disabled = false;
+      window.removeEventListener("beforeunload", beforeUnload);
     }
   });
   $("#import-cell").addEventListener("click", () => $("#import-file").click());
