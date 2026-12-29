@@ -101,6 +101,8 @@ function textEvents(text) {
   ];
 }
 
+const modelRequests = [];
+
 function startModel() {
   const server = createServer(async (req, res) => {
     if (req.method === "OPTIONS") {
@@ -121,12 +123,22 @@ function startModel() {
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     const messages = body.messages ?? [];
+    modelRequests.push(messages);
     const last = messages[messages.length - 1];
     if (last && last.role === "tool") {
       sse(res, textEvents("完成。"));
       return;
     }
     const text = typeof last?.content === "string" ? last.content : "";
+    if (text.includes("长任务")) {
+      sse(
+        res,
+        toolCallEvents([
+          { name: "js", args: { code: "await new Promise((r) => setTimeout(r, 30000)); return 'late';" } }
+        ])
+      );
+      return;
+    }
     if (text.includes("hello")) {
       sse(
         res,
@@ -437,7 +449,57 @@ async function main() {
     const listText = await cdp.evaluate(`document.querySelector("#cell-list").textContent`);
     assert(!listText.includes(".creating-"), "hidden temp cells never show in the list");
 
-    console.log("8. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
+    console.log("8. an open turn recovers after a reload (crash)");
+    await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
+    await waitFor(cdp, "cell view for crash step", `!!window.__webCell && !!document.querySelector('.stage')`);
+    const crashTurnStart = modelRequests.length;
+    await cdp.evaluate(`window.__webCell.cell.send("跑一个长任务")`);
+    await waitFor(
+      cdp,
+      "long tool call started",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "tool/call" && String(r.data.arguments?.code ?? "").includes("30000")))()`
+    );
+    await cdp.send("Page.reload", { ignoreCache: true });
+    await waitFor(cdp, "cell remounted after crash", `!!window.__webCell && !!document.querySelector('.stage')`);
+    await waitFor(cdp, "crash turn settled", "window.__webCell && window.__webCell.cell.running === false");
+    await waitFor(
+      cdp,
+      "crash turn finished",
+      `(async () => (await window.__webCell.cell.records()).some((r) => r.type === "turn/interrupt" && r.data.reason === "crash"))()`
+    );
+    const crashState = JSON.parse(
+      await cdp.evaluate(`(async () => {
+        const records = await window.__webCell.cell.records();
+        const interrupt = records.find((r) => r.type === "turn/interrupt");
+        const resume = records.find((r) => r.type === "turn/resume" && r.data.mode === "auto");
+        const toolNote = records.find(
+          (r) => r.type === "message/tool" && r.data.isError === true && String(r.data.text).includes("结果未知")
+        );
+        const turnId = interrupt && interrupt.data.turnId;
+        const done = records.some((r) => r.type === "turn/end" && r.data.status === "done" && r.data.turnId === turnId);
+        return JSON.stringify({
+          interrupt: interrupt ? interrupt.data.reason : "",
+          interruptTurn: turnId,
+          resume: resume ? resume.data.reason : "",
+          resumeTurn: resume ? resume.data.turnId : "",
+          toolNote: !!toolNote,
+          done
+        });
+      })()`)
+    );
+    assert(crashState.interrupt === "crash", "an unclosed turn gets turn/interrupt {reason:crash}");
+    assert(
+      crashState.resume === "crash" && crashState.resumeTurn === crashState.interruptTurn,
+      "the interrupted turn is auto-resumed with the same turnId"
+    );
+    assert(crashState.toolNote, "the unmatched tool call gets an 'unknown result' tool result");
+    assert(crashState.done, "the resumed turn ends done");
+    const sawNote = modelRequests
+      .slice(crashTurnStart)
+      .some((messages) => messages.some((m) => m.role === "tool" && String(m.content).includes("结果未知")));
+    assert(sawNote, "the model receives the unknown-result note on resume");
+
+    console.log("9. mobile viewport: stage fills the screen, dragging the ball keeps it visible");
     await cdp.evaluate(`location.hash = "#/cell/${cellId}"`);
     await waitFor(cdp, "cell view active again", `document.getElementById("cell").hidden === false && !!document.querySelector(".cell-ball")`);
     await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });

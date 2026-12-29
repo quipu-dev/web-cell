@@ -55,8 +55,10 @@ function lastTurnBoundary(records: SessionRecord[]): { type: "open" | "ended"; r
   for (let i = records.length - 1; i >= 0; i -= 1) {
     const record = records[i]!;
     if (record.type === "turn/end") return { type: "ended", record };
-    if (record.type === "turn/interrupt") return { type: "ended", record };
-    if (record.type === "turn/start") return { type: "open", record };
+    if (record.type === "turn/start" || record.type === "turn/resume") return { type: "open", record };
+    if (record.type === "turn/interrupt") {
+      return { type: "ended", record: { ...record, data: { ...record.data, reason: "crash" } } };
+    }
   }
   return null;
 }
@@ -137,11 +139,25 @@ export class Cell {
     const records = await this.records();
     const boundary = lastTurnBoundary(records);
     if (boundary === null) return;
-    if (boundary.type === "ended" && boundary.record.data.reason === "reload") {
+    let reason: string | undefined;
+    const boundaryReason = boundary.record.data.reason;
+    if (boundary.type === "ended" && (boundaryReason === "reload" || boundaryReason === "crash")) {
+      reason = String(boundaryReason);
+    } else if (boundary.type === "open") {
+      reason = "crash";
       const turnId = String(boundary.record.data.turnId ?? "");
-      await this.sessions.append(this.sessionId, "turn/resume", { turnId, mode: "auto", reason: "reload" });
-      void this.runTurn({ resume: true, turnId, reason: "reload" });
+      await this.#appendUnmatchedToolResults("结果未知：回合被中断（页面刷新/崩溃）");
+      await this.sessions.append(this.sessionId, "turn/interrupt", { turnId, reason });
     }
+    if (reason === undefined) return;
+    const turnId = String(boundary.record.data.turnId ?? "");
+    const silent = reason === "reload";
+    await this.sessions.append(this.sessionId, "message/notice", {
+      text: `上一回合因${reason === "reload" ? "热替换" : "页面刷新或崩溃"}中断，现在继续。`,
+      ...(silent ? { silent: true } : {})
+    });
+    await this.sessions.append(this.sessionId, "turn/resume", { turnId, mode: "auto", reason });
+    void this.runTurn({ resume: true, turnId, reason });
   }
 
   async ensureContext(): Promise<void> {
@@ -325,13 +341,14 @@ export class Cell {
     const reason = boundary.record.data.reason;
     if (reason !== "user" && reason !== "error") return false;
     const turnId = String(boundary.record.data.turnId ?? "");
+    await this.#appendUnmatchedToolResults("结果未知：回合被中断（用户停止/出错）");
     await this.sessions.append(this.sessionId, "message/notice", { text: "继续上一回合。" });
     await this.sessions.append(this.sessionId, "turn/resume", { turnId, mode: "manual", reason });
     void this.runTurn({ resume: true, turnId, reason });
     return true;
   }
 
-  async #appendUnmatchedToolResults(turnId: string, note: string): Promise<void> {
+  async #appendUnmatchedToolResults(note: string): Promise<void> {
     const records = await this.records();
     const answered = new Set<string>();
     for (const record of records) {
@@ -467,6 +484,9 @@ export class Cell {
       }
     } catch (error) {
       const aborted = error instanceof Error && error.name === "AbortError";
+      // Unloaded mid-turn (navigating away / swapping bundles): leave the turn
+      // open so the next instance recovers it as a crash.
+      if (this.disposed) return;
       const message = errorMessageOf(error);
       await this.sessions.append(this.sessionId, "turn/end", {
         turnId,
