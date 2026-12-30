@@ -8,6 +8,8 @@
  *    stable content version and per-file SHA-256 (the boot layer's template
  *    cache checks the version and verifies downloads);
  *  - `esbuild/esbuild.js` + `esbuild/esbuild.wasm` from esbuild-wasm.
+ *  - `sw.js` is generated from `scripts/sw.js` with the current app-shell
+ *    list and a content version, so a deploy invalidates the PWA cache.
  */
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -177,6 +179,41 @@ async function main() {
   }
   typeFiles.sort();
   await writeFile(join(out, "ts", "types-manifest.json"), `${JSON.stringify({ files: typeFiles }, null, 2)}\n`);
+
+  // 6. PWA app-shell service worker. The version covers every file the worker
+  // may cache, so a changed deploy also changes the worker bytes and cache
+  // name. Template and vendor files are deliberately outside this version:
+  // the OPFS template cache owns them.
+  const swTemplate = await readFile(join(root, "scripts", "sw.js"), "utf8");
+  const versionToken = '"__SOFTLET_VERSION__"';
+  const shellToken = "__SOFTLET_SHELL__";
+  if (!swTemplate.includes(versionToken) || !swTemplate.includes(shellToken)) {
+    throw new Error("scripts/sw.js is missing a build placeholder");
+  }
+  const shellFiles = (await walk(join(root, "site")))
+    .filter((file) => file !== "_headers" && file !== "sw.js")
+    // Cloudflare Pages redirects /index.html to /. Cache the served start URL
+    // rather than the redirected path.
+    .map((file) => (file === "index.html" ? "/" : `/${file}`));
+  const cachedFiles = (await walk(out)).filter(
+    (file) =>
+      !file.startsWith("template/") &&
+      !file.startsWith("vendor/") &&
+      file !== "template-manifest.json" &&
+      file !== "_headers"
+  );
+  const swVersion = createHash("sha256");
+  for (const file of cachedFiles) {
+    swVersion.update(file);
+    swVersion.update("\0");
+    swVersion.update(await readFile(join(out, file)));
+    swVersion.update("\0");
+  }
+  swVersion.update(swTemplate);
+  const sw = swTemplate
+    .replace(versionToken, JSON.stringify(swVersion.digest("hex")))
+    .replace(shellToken, JSON.stringify(shellFiles, null, 2));
+  await writeFile(join(out, "sw.js"), sw);
 
   const sizes = [];
   for (const file of await walk(out)) {

@@ -18,6 +18,7 @@ web-cell 把 [Softlet](https://github.com/quipu-dev/softlet) 的 cell 模型带�
 - **不离开浏览器**：没有服务器进程，不需要把代码上传到构建服务。没有 Node 运行时、系统 shell 或服务器端文件系统；执行环境是页面和 Web Worker。
 - **完整备份**：细胞菜单把整个 cell 目录打成 zip；导入会生成新的 cell id，并带上源码、记忆、依赖、配置和二进制附件。
 - **离线模板**：模板按版本缓存在 OPFS，新建 cell 从本地快照复制；站点自动检查更新，由你在设置页确认后下载。
+- **安装与离线外壳**：站点带 manifest、图标和 Service Worker，可安装为 PWA；应用外壳与用过的构建运行时缓存在 Cache Storage，断网后仍能打开已有细胞。模型请求仍需要网络；模板和 vendor 继续由 OPFS 模板缓存按版本管理。
 
 ## 一个 cell 在哪里
 
