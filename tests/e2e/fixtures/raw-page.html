@@ -1,0 +1,100 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>raw OPFS worker checks</title>
+<body>
+<script type="module">
+function rpcWorker(source) {
+  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+  const worker = new Worker(url, { type: "module" });
+  let next = 1;
+  const pending = new Map();
+  worker.onmessage = (event) => {
+    const message = event.data;
+    const resolve = pending.get(message.id);
+    if (!resolve) return;
+    pending.delete(message.id);
+    resolve(message);
+  };
+  worker.onerror = (event) => {
+    for (const resolve of pending.values()) resolve({ ok: false, errorName: "WorkerError", errorMessage: event.message });
+    pending.clear();
+  };
+  return {
+    worker,
+    call(op, payload = {}) {
+      const id = next++;
+      return new Promise((resolve) => {
+        pending.set(id, resolve);
+        worker.postMessage({ id, op, ...payload });
+      });
+    },
+    terminate() {
+      worker.terminate();
+      URL.revokeObjectURL(url);
+    }
+  };
+}
+
+async function runRaw() {
+  const out = {};
+  const source = await (await fetch("/worker.js")).text();
+  const root = await navigator.storage.getDirectory();
+  const dir = await root.getDirectoryHandle("micro-raw", { create: true });
+  const file = await dir.getFileHandle("a.txt", { create: true });
+  {
+    const writable = await file.createWritable();
+    await writable.write("l1\n");
+    await writable.close();
+  }
+  out.mainSync = typeof file.createSyncAccessHandle;
+
+  const first = rpcWorker(source);
+  out.open = await first.call("open", { path: "micro-raw/a.txt" });
+  out.append = await first.call("append", { text: "l2\n" });
+  out.readDuringOpen = await (await file.getFile()).text();
+  try {
+    const writable = await file.createWritable();
+    await writable.write("blocked");
+    await writable.close();
+    out.writeDuringOpen = "ok";
+  } catch (error) {
+    out.writeDuringOpen = error.name;
+  }
+  const second = rpcWorker(source);
+  out.secondOpen = await second.call("open", { path: "micro-raw/a.txt" });
+  out.closeFirst = await first.call("close");
+  first.terminate();
+  try {
+    const writable = await file.createWritable();
+    await writable.write("after-close\n");
+    await writable.close();
+    out.afterCloseWrite = "ok";
+  } catch (error) {
+    out.afterCloseWrite = error.name;
+  }
+  out.afterCloseRead = await (await file.getFile()).text();
+  await second.call("close");
+  second.terminate();
+
+  const third = rpcWorker(source);
+  out.terminateOpen = await third.call("open", { path: "micro-raw/a.txt" });
+  third.terminate();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  try {
+    const writable = await file.createWritable();
+    await writable.write("after-terminate\n");
+    await writable.close();
+    out.afterTerminateWrite = "ok";
+  } catch (error) {
+    out.afterTerminateWrite = error.name;
+  }
+  const fourth = rpcWorker(source);
+  out.afterTerminateOpen = await fourth.call("open", { path: "micro-raw/a.txt" });
+  await fourth.call("close");
+  fourth.terminate();
+  return out;
+}
+
+window.__runRaw = runRaw;
+</script>
+</body>

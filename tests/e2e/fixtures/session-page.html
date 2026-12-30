@@ -1,0 +1,76 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>session worker checks</title>
+<body>
+<script type="module">
+async function makeClient(cellId, source) {
+  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+  const worker = new Worker(url, { type: "module" });
+  let next = 1;
+  const pending = new Map();
+  worker.onmessage = (event) => {
+    const message = event.data;
+    const waiter = pending.get(message.id);
+    if (!waiter) return;
+    pending.delete(message.id);
+    waiter(message);
+  };
+  worker.onerror = (event) => {
+    for (const waiter of pending.values()) waiter({ ok: false, error: { name: "WorkerError", message: event.message } });
+    pending.clear();
+  };
+  const rpc = (method, args) => {
+    const id = next++;
+    return new Promise((resolve) => {
+      pending.set(id, resolve);
+      worker.postMessage({ id, method, cellId, args });
+    });
+  };
+  return {
+    async call(method, ...args) {
+      const message = await rpc(method, args);
+      if (!message.ok) {
+        const error = new Error(message.error?.message ?? "rpc failed");
+        error.name = message.error?.name ?? "Error";
+        throw error;
+      }
+      return message.value;
+    },
+    terminate() {
+      worker.terminate();
+      URL.revokeObjectURL(url);
+    }
+  };
+}
+
+async function runSession() {
+  const source = await (await fetch("/session-worker.js")).text();
+  const cellId = `micro-${Math.random().toString(16).slice(2)}`;
+  const a = await makeClient(cellId, source);
+  const b = await makeClient(cellId, source);
+  await Promise.all([a.call("ping"), b.call("ping")]);
+  const id = await a.call("create");
+  const jobs = [];
+  for (let i = 0; i < 10; i += 1) {
+    jobs.push(a.call("append", id, "message/user", { text: `a${i}` }));
+    jobs.push(b.call("append", id, "message/assistant", { text: `b${i}` }));
+  }
+  const appended = await Promise.all(jobs);
+  const records = await a.call("read", id);
+  const list = await b.call("list");
+  const seqs = records.map((record) => record.seq).sort((x, y) => x - y);
+  const appendedSeqs = appended.map((record) => record.seq).sort((x, y) => x - y);
+  a.terminate();
+  b.terminate();
+  return {
+    count: records.length,
+    seqs,
+    appendedSeqs,
+    unique: new Set(seqs).size,
+    listCount: list.length
+  };
+}
+
+window.__runSession = runSession;
+</script>
+</body>

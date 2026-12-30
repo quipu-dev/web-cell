@@ -20,8 +20,10 @@
 ```sh
 pnpm build          # 产出 dist/site
 pnpm check          # tsc --noEmit（template/src）
-pnpm test           # template 源码测试（host + shell 纯函数）
-pnpm probe          # 端到端探针（headless Chrome + stub 模型）
+pnpm test           # Node 单测与跨层集成测试（vitest）
+pnpm test:e2e       # 浏览器端到端场景（headless Chrome + stub 模型；先 build）
+pnpm probe          # 核心生命周期浏览器冒烟（test:e2e 的子集；先 build）
+pnpm verify         # build + check + test + test:e2e
 ```
 
-改了 `site/` 或 `template/` 后跑 `pnpm build && pnpm check && pnpm test && pnpm probe`。
+改了 `site/` 或 `template/` 后跑 `pnpm verify`。测试分层与放置规则见 `tests/README.md`。

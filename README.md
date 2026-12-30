@@ -78,19 +78,21 @@ pnpm install
 pnpm build
 ```
 
-`pnpm build` 生成 `dist/site/`。用任何静态文件服务器托管它即可（不要直接双击打开 `index.html`；OPFS 和 Worker 都需要 http(s) 源）。部分浏览器实现要求 `.wasm` 以 `application/wasm` 返回。完整的端到端流程可以用 `pnpm probe` 跑，它会启动静态服务器、stub 模型和 headless Chrome。
+`pnpm build` 生成 `dist/site/`。用任何静态文件服务器托管它即可（不要直接双击打开 `index.html`；OPFS 和 Worker 都需要 http(s) 源）。部分浏览器实现要求 `.wasm` 以 `application/wasm` 返回。完整的浏览器端到端流程用 `pnpm test:e2e` 跑（先 build）：每个场景启动静态服务器、stub 模型、registry 和 headless Chrome；`pnpm probe` 只跑其中的核心生命周期冒烟。
 
 ## 开发与验证
 
 ```sh
 pnpm build      # 生成 dist/site/
 pnpm check      # tsc --noEmit，检查 template/src
-pnpm test       # host 与 shell 的单元测试（vitest）
-pnpm probe      # 端到端探针（需要本机可执行的 google-chrome）
+pnpm test       # Node 单测与跨层集成测试（vitest，不需要浏览器）
+pnpm test:e2e   # 浏览器场景（headless Chrome；先 build）
+pnpm probe      # 核心生命周期浏览器冒烟（test:e2e 的子集；先 build）
+pnpm verify     # build + check + test + test:e2e
 pnpm deploy     # 构建并用 wrangler 部署到 Cloudflare Pages
 ```
 
-端到端探针会创建真实 cell、改写源码、构建、测试依赖安装、类型检查、崩溃恢复、zip 导入导出和移动端布局。改动 `site/` 或 `template/` 后，提交前跑 `pnpm build && pnpm check && pnpm test && pnpm probe`。
+`pnpm test` 覆盖源码旁的单测、`tests/unit/` 的站点纯函数和 `tests/integration/` 的跨层一致性。`pnpm test:e2e` 覆盖真实浏览器的创建/构建/换代/页面更新/工具/依赖/类型检查/崩溃恢复/zip/移动端；每层放什么见 [tests/README.md](tests/README.md)。改动 `site/` 或 `template/` 后，提交前跑 `pnpm verify`。
 
 仓库自带 Cloudflare Pages 配置（`wrangler.toml`）。部署到自己的项目时，先把其中的 `name` 改成自己的 Pages 项目名；首次部署先建一次项目（`pnpm exec wrangler pages project create <name> --production-branch main`），再配置 Wrangler 的登录或 API token。预览部署是不同的 origin，读不到生产域名的 OPFS 数据。
 
@@ -101,7 +103,9 @@ pnpm deploy     # 构建并用 wrangler 部署到 Cloudflare Pages
 | `site/` | 启动层：细胞、文件、设置页面，模板缓存、OPFS 适配、路由、esbuild-wasm Worker、依赖打包 Worker、类型检查 Worker、cell 运行时代理与宿主/页面换代 |
 | `template/` | 种子 cell：`src/host`（存储、会话、模型、工具、apply；入口 `main.ts`）、`src/ui`（页面胶水、元素基线、tokens；入口 `main.tsx`）、`src/shell`（对话面板外壳）、`src/stage`（正文，默认空）、`src/contract.ts`（稳定调用面类型） |
 | `scripts/build.mjs` | 产出 `dist/site/`：拷贝站点与模板、生成带版本和逐文件 SHA-256 的模板清单、预打包 React 等 vendor、拷贝 esbuild-wasm |
-| `tools/probe.mjs` | 端到端探针：Node 静态服务器 + stub 模型 + headless Chrome（CDP） |
+| `tests/support/` | 浏览器场景 harness：CDP、Chrome 启动、静态站点/stub 模型/registry 服务器、隔离环境 |
+| `tests/unit/`、`tests/integration/` | 站点纯函数单测与跨层集成测试（Node） |
+| `tests/e2e/` | 按功能拆分的 headless Chrome 场景（含最小 OPFS/Worker 页面测试） |
 | `docs/adr/` | 架构决策记录 |
 | `template/docs/`、`template/catalog/` | cell 自己的运行契约与能力地图，会随 cell 一起复制 |
 

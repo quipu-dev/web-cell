@@ -6,7 +6,8 @@
  * behind the stable cell runtime.
  */
 import { Vfs } from "./vfs.js";
-import { SessionStore, sessionTitle, type SessionRecord } from "./session.js";
+import { sessionTitle, type SessionRecord } from "./session.js";
+import { SessionClient } from "./session-client.js";
 import { buildSystemPrompt, buildBlocks, renderBlock, blockDigest } from "./prompt.js";
 import { streamChat, errorMessageOf, randomId, type ChatContentPart, type ChatMessage } from "./model.js";
 import { createTools, type ToolDef, type ToolResult } from "./tools.js";
@@ -64,7 +65,7 @@ export class Cell {
   readonly ctx: CellCtx;
   readonly cellId: string;
   readonly vfs: Vfs;
-  readonly sessions: SessionStore;
+  readonly sessions: SessionClient;
   readonly attachments: AttachmentStore;
   readonly tools: {
     tools: ToolDef[];
@@ -89,7 +90,7 @@ export class Cell {
     this.cellId = ctx.cellId;
     this.name = ctx.name;
     this.vfs = new Vfs(ctx.cellId);
-    this.sessions = new SessionStore(this.vfs, ctx.cellId);
+    this.sessions = new SessionClient(this.vfs, ctx.cellId);
     this.attachments = new AttachmentStore(this.vfs);
     this.tools = createTools({
       vfs: this.vfs,
@@ -790,6 +791,7 @@ export class Cell {
     this.stop();
     for (const cancel of [...this.tools.activeWorkers.values()]) cancel();
     this.tools.dispose();
+    this.sessions.dispose();
     this.#listeners.clear();
   }
 }

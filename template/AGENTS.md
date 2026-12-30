@@ -14,6 +14,7 @@
 - 没有 shell：文本和其它文件操作只有 `js` 工具这一条路（Web Worker 里的 JS，无硬超时，不注入 helper）。文件用 OPFS 原生 API 自己访问：`navigator.storage.getDirectory()` 是根，本细胞在 `cells/<id>/`，机器配置在 `config/`；要交回的东西用 `return`。删除用 `removeEntry(name, { recursive: true })`，不可恢复；移动/重命名在 `FileSystemHandle.move` 不可用时自己复制再删旧路径。用户可停止整个回合，也可在运行中的 `js` 工具行上点「停止这次调用」只终止该 Worker（工具结果记为中断，回合继续）。图片用 `read_image` 按路径读进上下文（PNG / JPEG / GIF / WebP；路径规则同 `js`；结果按内容寻址存进附件库并显示在工具行里）。
 - 第三方库用 `deps` 工具安装（npm registry tarball → integrity 校验 → 递归 dependencies → esbuild-wasm 打成 `vendor/deps/<name>.js`，记录进 `deps.json`）；react、react-dom 等保持 external，共用 vendor 的同一实例。只支持包根入口。
 - 机器配置在 OPFS 的 `config/`（`AGENTS.md`、`models.json`、`settings.json`、`credentials.env`），由主页「机器配置」编辑；本细胞的本地配置是 `config.json`（可选的完整 `model` pin 与 `maxFailures`）。密钥只在 `config/credentials.env`，不要把密钥写进细胞源码或 docs。
+- 会话日志的读写由 `src/host/session-worker.js` 在自己的 Worker 里承担（追加走 sync access handle + 大小校验，Worker 内同一会话串行；读用 OPFS 快照），主线程的 `src/host/session-client.ts` 只做消息转发，Worker 起不来时退回旧的 `SessionStore`。机器配置和会话数据仍只经 OPFS 访问；不要把 `session-worker.js` 删掉或改名。
 - 长任务（`js` 不传 timeout）不跨页面刷新存活：把中间状态写进文件。
 
 ## 目录

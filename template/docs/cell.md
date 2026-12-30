@@ -2,6 +2,7 @@
 
 - **闭包**：`cells/<id>/` 下的全部文件（`src/`、`docs/`、`catalog/`、`AGENTS.md`、`agent.json`、`vendor/`、`deps.json`），在浏览器 OPFS 里。
 - **记忆**：`data/`（`sessions/<id>/session.jsonl`、`sessions/current`、`run.log`、`config.json`）。
+- **会话写入**：宿主源码包含 `src/host/session-worker.js`；`SessionStore` 的读、写、列表由这个 Worker 执行（追加用独占 sync access handle，校验大小后写到末尾并 flush；读与整文件回退用 OPFS 快照）。主线程 `src/host/session-client.ts` 只做 RPC，Worker 不可用时回退旧的 Vfs 会话存储。
 - **快照**：`generations/<n>/`（`src/` 与 `AGENTS.md`，保留最近 3 代；产物没变时不写）。
 - **构建**：站点启动层用 esbuild-wasm 分别打包宿主入口 `src/host/main.ts`（`createHost(ctx)`）与页面入口 `src/ui/main.tsx`（`mount(container, cell)`）；`vendor/` 里的 react、react-dom、react-markdown、remark-gfm 预打包文件与 `deps.json` 指向的依赖 chunk（`vendor/deps/<name>.js`）作为 external 引用，跨代共用同一实例。宿主不碰 DOM，页面不导入宿主代码；两端只共享 `src/contract.ts` 的类型。
 - **运行时代理**：站点持有当前宿主与当前页面，向页面暴露稳定的 `cell` 接口（`CellApi`）。宿主换代不重挂页面；页面换代不动宿主。宿主只通过 `createHost` 收到的 `ctx` 构建、安装新代、完成回合交接与回主页。

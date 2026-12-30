@@ -6,8 +6,8 @@
  * `steer` event, emitted by the host when a request carries the sentence,
  * places that sentence in the transcript.
  */
-import type { Item } from "../shell/index.js";
-import { placeContextRow } from "../shell/index.js";
+import type { Item } from "../shell/types.js";
+import { placeContextRow } from "../shell/transcript.js";
 import type { ChatEvent, HistoryDelta } from "./api.js";
 
 export function applyChatEvent(items: Item[], event: ChatEvent, now = Date.now()): Item[] {
@@ -24,6 +24,19 @@ export function applyChatEvent(items: Item[], event: ChatEvent, now = Date.now()
     const last = items.at(-1);
     if (last?.kind === "thinking") {
       return [...items.slice(0, -1), { ...last, text: last.text + event.text }];
+    }
+    if (last?.kind === "assistant") {
+      // A provider may interleave thought and answer chunks. The settled
+      // history projects one message as thinking-then-answer, so a late
+      // thought belongs above the answer of the same in-flight message; a
+      // thought already there is extended instead of split into two rows.
+      const before = items.at(-2);
+      if (before?.kind === "thinking") {
+        const next = items.slice();
+        next[next.length - 2] = { ...before, text: before.text + event.text };
+        return next;
+      }
+      return [...items.slice(0, -1), { kind: "thinking", text: event.text, time: now }, last];
     }
     return [...items, { kind: "thinking", text: event.text, time: now }];
   }
