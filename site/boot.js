@@ -344,6 +344,22 @@ function getBuilder() {
 let testBuilder = null;
 let testFrameSeq = 0;
 
+const TEST_FRAME_READY_MS = 15_000;
+const TEST_FRAME_RUN_MS = 120_000;
+// The runner document is injected instead of navigated to a .html URL:
+// Cloudflare Pages redirects .html paths, and a redirected response cannot
+// be returned for a navigation request through the service worker.
+const TEST_FRAME_HTML = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <base href="/" />
+  </head>
+  <body>
+    <script type="module" src="/test/runner.js"></script>
+  </body>
+</html>`;
+
 function getTestBuilder() {
   if (testBuilder !== null) return testBuilder;
   const worker = new Worker("/test-worker.js", { type: "module" });
@@ -436,6 +452,10 @@ function runInFrame(state, bundleUrl, options, signal) {
       if (error) reject(error);
       else resolve(value);
     };
+    const armTimeout = (ms, message) => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => finish(new Error(message)), ms);
+    };
     const cancel = () => finish(testAbortError());
     const onAbort = () => cancel();
     const onMessage = (event) => {
@@ -445,6 +465,7 @@ function runInFrame(state, bundleUrl, options, signal) {
       if (data === null || typeof data !== "object") return;
       if (data.type === "ready" && !ready) {
         ready = true;
+        armTimeout(TEST_FRAME_RUN_MS, "测试 iframe 执行超时");
         try {
           iframe.contentWindow?.postMessage(
             { type: "run", id, bundleUrl, options },
@@ -461,7 +482,6 @@ function runInFrame(state, bundleUrl, options, signal) {
       }
     };
 
-    iframe.src = "/test/runner.html";
     iframe.setAttribute("aria-hidden", "true");
     iframe.tabIndex = -1;
     iframe.style.cssText =
@@ -469,8 +489,17 @@ function runInFrame(state, bundleUrl, options, signal) {
     window.addEventListener("message", onMessage);
     signal?.addEventListener("abort", onAbort, { once: true });
     state.testCleanups.add(cancel);
-    timer = setTimeout(() => finish(new Error("测试 iframe 执行超时")), 120_000);
+    armTimeout(TEST_FRAME_READY_MS, "测试 iframe 未就绪");
     document.body.appendChild(iframe);
+    try {
+      const doc = iframe.contentDocument;
+      if (doc === null) throw new Error("测试 iframe 无法初始化");
+      doc.open();
+      doc.write(TEST_FRAME_HTML);
+      doc.close();
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error(String(error)));
+    }
   });
 }
 

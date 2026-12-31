@@ -54,12 +54,41 @@ export async function startSite(siteDir) {
     try {
       const url = new URL(req.url, "http://127.0.0.1");
       let pathname = decodeURIComponent(url.pathname);
-      if (pathname === "/") pathname = "/index.html";
       requests.push(pathname);
-      const file = resolve(join(root, pathname.replace(/^\/+/, "")));
-      if (!file.startsWith(`${root}${sep}`) && file !== root) throw new Error("outside site");
-      const data = await readFile(file);
-      const ext = pathname.slice(pathname.lastIndexOf("."));
+      // Mirror Cloudflare Pages pretty URLs: .html redirects to the
+      // extensionless URL, which serves the .html file. The test runner must
+      // not depend on a redirected document navigation.
+      if (pathname.endsWith(".html")) {
+        const target = pathname === "/index.html" ? "/" : pathname.slice(0, -".html".length);
+        res.writeHead(308, { location: `${target}${url.search}` });
+        res.end();
+        return;
+      }
+      if (pathname === "/") pathname = "/index.html";
+      const relative = pathname.replace(/^\/+/, "");
+      const candidates = [resolve(join(root, relative))];
+      if (
+        !pathname.endsWith("/") &&
+        !relative.slice(relative.lastIndexOf("/") + 1).includes(".")
+      ) {
+        candidates.push(resolve(join(root, `${relative}.html`)));
+      }
+      let served = null;
+      let data = null;
+      for (const candidate of candidates) {
+        if (!candidate.startsWith(`${root}${sep}`) && candidate !== root) {
+          throw new Error("outside site");
+        }
+        try {
+          data = await readFile(candidate);
+          served = candidate;
+          break;
+        } catch {
+          // try the next pretty-URL candidate
+        }
+      }
+      if (data === null || served === null) throw new Error("not found");
+      const ext = served.slice(served.lastIndexOf("."));
       res.writeHead(200, {
         "content-type": MIME[ext] ?? "application/octet-stream",
         "content-security-policy": CSP,

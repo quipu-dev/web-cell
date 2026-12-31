@@ -22,7 +22,9 @@ Worker 里运行）。真实 DOM、CSS 和组件测试本来就需要一个浏�
 1. 增加 `test` 工具，由 cell 宿主定义；测试运行器、发现、过滤、超时策略和
    `vitest` shim 都在 cell 源码里。站点新增两个低层能力：用 esbuild-wasm 打包一个测试
    入口，以及在隐藏的同源 iframe 中执行 bundle；`CellCtx` 用 `runTestFile` 借出它们。
-   不增加 `CellApi` 方法，不做测试按钮或页签。
+   不增加 `CellApi` 方法，不做测试按钮或页签。测试 iframe 不加载单独的 HTML 文档：
+   父页面在 `about:blank` 里注入只加载 `/test/runner.js` 的 HTML。Cloudflare Pages 会把
+   `.html` 请求 308 到无扩展名路径，而 Service Worker 不能把重定向响应当作导航响应返回。
 2. `test` 工具发现 `src/**/*.test.ts(x)`，逐个文件打包，每个文件在全新的 iframe 中执行。
    构建沿用 cell 的 vendor/deps 解析，并把 `vitest` 映射到内联 shim；Node 内置模块在
    构建期明确报错。iframe 有真实 DOM/CSS，`?raw` 读取文件和 CSS import 都由测试构建器

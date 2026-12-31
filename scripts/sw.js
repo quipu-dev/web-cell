@@ -17,8 +17,6 @@ const RUNTIME_PREFIXES = ["/esbuild/", "/ts/", "/test/"];
 const BYPASS_PREFIXES = ["/template/", "/vendor/"];
 const BYPASS_PATHS = new Set(["/template-manifest.json", "/sw.js"]);
 const SHELL_PATHS = new Set(SHELL);
-// The test runner is the one non-root document the site loads as an iframe.
-const FRAME_PATHS = new Set(["/test/runner.html"]);
 
 function bypassesCache(pathname) {
   if (BYPASS_PATHS.has(pathname)) return true;
@@ -87,7 +85,7 @@ self.addEventListener("fetch", (event) => {
   if (bypassesCache(url.pathname)) return;
 
   if (request.mode === "navigate") {
-    if (url.pathname !== "/" && url.pathname !== "/index.html" && !FRAME_PATHS.has(url.pathname)) return;
+    if (url.pathname !== "/" && url.pathname !== "/index.html") return;
     event.respondWith(cacheFirst(event));
     return;
   }

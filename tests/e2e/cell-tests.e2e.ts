@@ -118,6 +118,10 @@ it("runs every template test in the cell's browser test runtime", async () => {
   assert(result && result.ok !== false, "the template test suite passes in the cell browser");
   assert(String(result.preview).includes("测试通过"), "the tool reports a passing summary");
   assert(
+    !env.site.requests.includes("/test/runner.html"),
+    "the test frame does not navigate to a redirected runner.html"
+  );
+  assert(
     env.model.toolSchemas.some((tools) =>
       tools.some((tool) => (tool.function?.name ?? tool.name) === "test")
     ),

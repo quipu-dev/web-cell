@@ -59,6 +59,8 @@ e2e 是外层校验。
 
 - 浏览器只跑 Chrome；需要本机可执行的 `google-chrome`（可用 `CHROME_BIN` 覆盖）。
 - 每个 e2e 文件自己创建和关闭环境；文件内共享同一 cell 的步骤按声明顺序执行。
+- e2e 的静态站点服务器模拟 Cloudflare Pages 的 clean URL：`.html` 请求返回 308，
+  无扩展名路径服务对应的 `.html` 文件；测试 iframe 不依赖这种重定向导航。
 - 不要在 e2e 里写死端口或固定 profile 路径；用 `tests/support/env.mjs` 与
   `tests/support/browser.mjs`。
 - 新增浏览器 API 依赖（OPFS、sync access handle、Blob Worker）时，优先补一个
