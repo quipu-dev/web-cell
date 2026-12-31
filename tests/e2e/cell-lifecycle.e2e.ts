@@ -52,6 +52,13 @@ it('creates, opens and configures a cell without leaving the homepage', async ()
   })()`);
   await cdp.evaluate(`location.hash = "#/cell/${createdId}"`);
   await waitFor(cdp, "cell mounted", "!!window.__webCell && !!document.querySelector('.stage')");
+  await waitFor(cdp, "host/page link connected", "window.__webCell?.cell?.link?.peer === true");
+  assert(
+    await cdp.evaluate(
+      `(() => { const link = window.__webCell.cell.link; return typeof link.post === "function" && typeof link.onMessage === "function" && typeof link.onPeer === "function"; })()`
+    ),
+    "the page receives the runtime-owned link"
+  );
   assert(await cdp.evaluate("window.__probeSawLoading === true"), "opening a cell shows the boot loading surface");
   assert(
     await cdp.evaluate(`document.getElementById("cell-loading").hidden === true`),
@@ -116,6 +123,7 @@ it('creates, opens and configures a cell without leaving the homepage', async ()
 
 it('writes the page on apply and offers the in-place update', async () => {
   await cdp.evaluate(`window.__probePageMarker = "kept-across-page-update"`);
+  await cdp.evaluate(`window.__probeOldPageLink = window.__webCell.cell.link`);
   await cdp.evaluate(`window.__webCell.cell.send("把页面改成 hello")`);
   await waitFor(cdp, "stage rebuild offers the update prompt", `!!document.querySelector(".cell-stale button")`);
   const beforeUpdate = await cdp.evaluate(`document.querySelector(".stage").textContent`);
@@ -125,6 +133,15 @@ it('writes the page on apply and offers the in-place update', async () => {
     cdp,
     "stage shows Hello from the cell",
     `document.querySelector(".stage") && document.querySelector(".stage").textContent.includes("Hello from the cell")`
+  );
+  await waitFor(
+    cdp,
+    "the new page generation has its own link",
+    `window.__webCell.cell.link !== window.__probeOldPageLink && window.__webCell.cell.link.peer === true`
+  );
+  assert(
+    await cdp.evaluate(`window.__probeOldPageLink.peer === false && window.__probeOldPageLink.post("stale") === false`),
+    "the previous page generation's link is detached"
   );
   assert(
     await cdp.evaluate(`window.__probePageMarker === "kept-across-page-update"`),
@@ -139,6 +156,7 @@ it('writes the page on apply and offers the in-place update', async () => {
 it('swaps the host and resumes the turn with the new tool', async () => {
   const hostRequestsBefore = modelRequests.length;
   await cdp.evaluate(`window.__probeHostMarker = "kept-across-host-swap"`);
+  await cdp.evaluate(`window.__probeHostLink = window.__webCell.cell.link; window.__probeHostLinkPeers = []; window.__webCell.cell.link.onPeer((peer) => window.__probeHostLinkPeers.push(peer))`);
   await cdp.evaluate(`window.__webCell.cell.send("加一个工具")`);
   await waitFor(
     cdp,
@@ -161,6 +179,15 @@ it('swaps the host and resumes the turn with the new tool', async () => {
     await cdp.evaluate(`window.__probeHostMarker === "kept-across-host-swap"`),
     "a host generation swap keeps the page's JavaScript alive"
   );
+  const hostLink = JSON.parse(
+    await cdp.evaluate(`JSON.stringify({
+      same: window.__webCell.cell.link === window.__probeHostLink,
+      peer: window.__webCell.cell.link.peer,
+      peers: window.__probeHostLinkPeers
+    })`)
+  );
+  assert(hostLink.same && hostLink.peer === true, "a host generation swap keeps the page's link end");
+  assert(JSON.stringify(hostLink.peers) === JSON.stringify([true, false, true]), "a host generation swap resets the peer connection");
   assert(
     await cdp.evaluate(`window.__webCell.cell.tools.byName.has("probe_extra")`),
     "the running host is the new generation"

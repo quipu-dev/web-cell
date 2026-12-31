@@ -6,6 +6,8 @@
  * from outside.
  */
 import * as opfs from "./opfs.js";
+import { acquireCellLease } from "./cell-lease.js";
+import { createCellLinkBroker } from "./cell-link.js";
 import { disposeSite, renderSite } from "./home.js";
 import { MACHINE_FILES } from "./machine-config.js";
 import * as zip from "./zip.js";
@@ -33,6 +35,7 @@ const homeEl = document.getElementById("home");
 const cellEl = document.getElementById("cell");
 const cellRoot = document.getElementById("cell-root");
 const cellError = document.getElementById("cell-error");
+const cellErrorTitle = document.getElementById("cell-error-title");
 const cellErrorText = document.getElementById("cell-error-text");
 const cellLoading = document.getElementById("cell-loading");
 const cellLoadingDetail = document.getElementById("cell-loading-detail");
@@ -616,11 +619,25 @@ function disposeCurrent() {
     } catch {
       // the page is already gone
     }
+    try {
+      old.pageEnd?.dispose?.();
+    } catch {
+      // the page end is going away with the route
+    }
     for (const host of [old.host, old.pendingHost]) {
       if (host === null || host === undefined) continue;
       try {
         host.off?.();
+      } catch {
+        // the old generation is being replaced anyway
+      }
+      try {
         host.instance.dispose();
+      } catch {
+        // the old generation is being replaced anyway
+      }
+      try {
+        host.end?.dispose?.();
       } catch {
         // the old generation is being replaced anyway
       }
@@ -638,6 +655,16 @@ function disposeCurrent() {
     old.testRuntimeUrl = null;
     old.listeners.clear();
     old.pageUpdateListeners.clear();
+    try {
+      old.link?.dispose?.();
+    } catch {
+      // the route is leaving; the channel ends are already detached
+    }
+    try {
+      old.lease?.release?.();
+    } catch {
+      // the browser may already have released the lock
+    }
   }
   resetRoot();
   delete globalThis.__webCell;
@@ -649,8 +676,9 @@ function disposeCurrent() {
   cellStyle.textContent = "";
 }
 
-function showCellError(text) {
+function showCellError(text, title = "这个细胞加载失败了") {
   hideLoading();
+  if (cellErrorTitle !== null) cellErrorTitle.textContent = title;
   if (cellErrorText !== null) cellErrorText.textContent = text;
   if (cellError !== null) cellError.hidden = false;
   if (cellReload !== null) cellReload.hidden = false;
@@ -700,10 +728,11 @@ function forwardHostEvent(state, host, event) {
   }
 }
 
-function hostContext(state) {
+function hostContext(state, link) {
   return {
     cellId: state.cellId,
     name: state.name,
+    link,
     buildSource: () => buildCellSource(state),
     installGeneration: (options) => installGeneration(state, options),
     finishHandoff: () => activatePendingHost(state),
@@ -713,20 +742,32 @@ function hostContext(state) {
 }
 
 async function importHost(state, js) {
+  const end = state.link.host();
+  let instance = null;
   const url = URL.createObjectURL(new Blob([js], { type: "text/javascript" }));
-  let module;
   try {
-    module = await import(url);
-  } finally {
-    URL.revokeObjectURL(url);
+    let module;
+    try {
+      module = await import(url);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    if (typeof module.createHost !== "function") throw new Error("宿主入口没有导出 createHost(ctx)");
+    instance = module.createHost(hostContext(state, end.link));
+    if (typeof instance.load !== "function" || typeof instance.activate !== "function") {
+      throw new Error("宿主实例缺少 load()/activate()");
+    }
+    await instance.load();
+    return { instance, end };
+  } catch (error) {
+    try {
+      instance?.dispose?.();
+    } catch {
+      // the host failed before it could be used
+    }
+    end.dispose();
+    throw error;
   }
-  if (typeof module.createHost !== "function") throw new Error("宿主入口没有导出 createHost(ctx)");
-  const instance = module.createHost(hostContext(state));
-  if (typeof instance.load !== "function" || typeof instance.activate !== "function") {
-    throw new Error("宿主实例缺少 load()/activate()");
-  }
-  await instance.load();
-  return instance;
 }
 
 function setPagePending(state, build) {
@@ -783,9 +824,12 @@ async function installGeneration(state, options = {}) {
     };
   }
   let instance = null;
+  let end = null;
   if (hostChanged) {
     try {
-      instance = await importHost(state, build.host);
+      const imported = await importHost(state, build.host);
+      instance = imported.instance;
+      end = imported.end;
     } catch (error) {
       return { ok: false, text: error instanceof Error ? error.stack ?? error.message : String(error) };
     }
@@ -800,9 +844,13 @@ async function installGeneration(state, options = {}) {
   setPagePending(state, build);
   if (hostChanged) {
     const wasFromTool = state.pendingHost !== null && state.pendingHost.fromTool === true;
-    if (state.pendingHost !== null) state.pendingHost.instance.dispose();
+    if (state.pendingHost !== null) {
+      state.pendingHost.instance.dispose();
+      state.pendingHost.end?.dispose?.();
+    }
     state.pendingHost = {
       instance,
+      end,
       digest: build.hostDigest,
       tools,
       fromTool: options.fromTool === true || wasFromTool
@@ -828,15 +876,24 @@ async function activatePendingHost(state) {
   const old = state.host;
   state.pendingHost = null;
   const off = pending.instance.subscribe((event) => forwardHostEvent(state, pending.instance, event));
-  state.host = { instance: pending.instance, digest: pending.digest, off };
+  state.host = { instance: pending.instance, digest: pending.digest, off, end: pending.end };
+  pending.end.attach();
   try {
     await pending.instance.activate();
   } catch (error) {
+    if (state.disposed) {
+      pending.instance.dispose();
+      pending.end.dispose();
+      state.activating = false;
+      return;
+    }
     if (state.host !== null && state.host.instance === pending.instance) {
       off();
       state.host = old;
+      old?.end?.attach?.();
     }
     pending.instance.dispose();
+    pending.end.dispose();
     state.activating = false;
     await appendLog(state.cellId, `generation activate failed: ${String(error?.message || error).slice(0, 500)}`);
     return;
@@ -844,6 +901,7 @@ async function activatePendingHost(state) {
   if (old !== null) {
     old.off?.();
     old.instance.dispose();
+    old.end?.dispose?.();
   }
   state.activating = false;
   if (state.pendingHost !== null) void activatePendingHost(state);
@@ -853,6 +911,7 @@ async function updatePage(state) {
   if (state.pagePending === null || state.updatingPage) return false;
   const pending = state.pagePending;
   state.updatingPage = true;
+  let pageEnd = null;
   const previousCss = cellStyle.textContent ?? "";
   const preload = document.createElement("style");
   preload.media = "not all";
@@ -864,17 +923,23 @@ async function updatePage(state) {
     if (typeof module.mount !== "function") throw new Error("页面入口没有导出 mount(container, cell)");
     cellStyle.textContent = pending.css;
     preload.remove();
-    const handle = await module.mount(cellRoot, state.cell);
+    pageEnd = state.link.page();
+    const handle = await module.mount(cellRoot, withPageLink(state.cell, pageEnd.link));
     if (state.disposed) {
       try {
         handle?.dispose?.();
       } catch {
         // the page is closing
       }
+      pageEnd.dispose();
       return false;
     }
     const oldHandle = state.pageHandle;
+    const oldEnd = state.pageEnd;
     state.pageHandle = handle;
+    state.pageEnd = pageEnd;
+    pageEnd.attach();
+    oldEnd?.dispose?.();
     state.loadedPageDigest = pending.digest;
     if (state.pagePending === pending) {
       state.pagePending = null;
@@ -890,12 +955,23 @@ async function updatePage(state) {
     }
     return true;
   } catch (error) {
+    pageEnd?.dispose?.();
     preload.remove();
     cellStyle.textContent = previousCss;
     throw error instanceof Error ? error : new Error(String(error));
   } finally {
     state.updatingPage = false;
   }
+}
+
+/** A page generation sees the stable facade plus just its own end of the link. */
+function withPageLink(cell, link) {
+  const pageCell = Object.create(cell);
+  Object.defineProperty(pageCell, "link", {
+    value: link,
+    enumerable: true
+  });
+  return pageCell;
 }
 
 function createCellFacade(state) {
@@ -916,6 +992,9 @@ function createCellFacade(state) {
     },
     get running() {
       return state.host?.instance.running === true;
+    },
+    get link() {
+      return state.pageEnd?.link;
     },
     get vfs() {
       return state.host?.instance.vfs;
@@ -981,7 +1060,10 @@ async function openCell(cellId) {
     cellId,
     name: cellId,
     disposed: false,
+    lease: null,
+    link: createCellLinkBroker(),
     pageHandle: null,
+    pageEnd: null,
     host: null,
     pendingHost: null,
     pendingBuild: null,
@@ -1003,6 +1085,26 @@ async function openCell(cellId) {
     testCleanups: new Set()
   };
   current = state;
+  const lease = await acquireCellLease(cellId);
+  if (current !== state) {
+    lease.release();
+    return;
+  }
+  if (!lease.supported) {
+    showCellError(
+      "此浏览器不支持 Web Locks，不能保证同一个细胞只在一个标签页中打开。",
+      "无法打开这个细胞"
+    );
+    return;
+  }
+  if (!lease.granted) {
+    showCellError(
+      "这个细胞已在另一个标签页中打开。请在那个标签页关闭它，然后点「重新加载页面」再试。",
+      "这个细胞正在另一个标签页中打开"
+    );
+    return;
+  }
+  state.lease = lease;
   showLoading("正在读取闭包…");
   let vendor;
   try {
@@ -1049,18 +1151,25 @@ async function openCell(cellId) {
   state.loadedPageDigest = pageDigest;
   setLoadingText("正在启动宿主…");
   let host;
+  let hostEnd = null;
   try {
-    host = await importHost(state, first.host);
+    const imported = await importHost(state, first.host);
+    host = imported.instance;
+    hostEnd = imported.end;
     if (current !== state) {
       host.dispose();
+      hostEnd.dispose();
       return;
     }
     const off = host.subscribe((event) => forwardHostEvent(state, host, event));
-    state.host = { instance: host, digest: hostDigest, off };
+    state.host = { instance: host, digest: hostDigest, off, end: hostEnd };
+    hostEnd.attach();
     await host.activate();
   } catch (error) {
     if (current !== state) return;
     state.host?.off?.();
+    state.host?.end?.dispose?.();
+    host?.dispose?.();
     state.host = null;
     showCellError(`宿主启动失败：\n${error?.stack || error}`);
     await appendLog(cellId, `host activate failed: ${String(error?.message || error).slice(0, 500)}`);
@@ -1068,6 +1177,7 @@ async function openCell(cellId) {
   }
   if (current !== state) return;
   setLoadingText("正在启动页面…");
+  let pageEnd = null;
   try {
     const url = URL.createObjectURL(new Blob([first.page], { type: "text/javascript" }));
     let module;
@@ -1078,19 +1188,25 @@ async function openCell(cellId) {
     }
     if (typeof module.mount !== "function") throw new Error("页面入口没有导出 mount(container, cell)");
     cellStyle.textContent = first.css ?? "";
-    state.pageHandle = await module.mount(cellRoot, state.cell);
+    pageEnd = state.link.page();
+    const handle = await module.mount(cellRoot, withPageLink(state.cell, pageEnd.link));
     if (current !== state) {
       try {
-        state.pageHandle?.dispose?.();
+        handle?.dispose?.();
       } catch {
         // the page is already being replaced
       }
+      pageEnd.dispose();
       return;
     }
+    state.pageHandle = handle;
+    state.pageEnd = pageEnd;
+    pageEnd.attach();
     if (cellError !== null) cellError.hidden = true;
     if (cellReload !== null) cellReload.hidden = true;
     hideLoading();
   } catch (error) {
+    pageEnd?.dispose?.();
     if (current !== state) return;
     cellStyle.textContent = "";
     resetRoot();

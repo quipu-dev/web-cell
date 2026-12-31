@@ -1,5 +1,6 @@
 /** What the stable cell runtime lends a host generation: building, swapping
  * generations, handing a turn off, running browser tests, and leaving the cell page. */
+import type { CellLink } from "../contract.js";
 import type { TestFileOptions, TestFileResult } from "./test-types.js";
 
 export type BuildOutcome = {
@@ -25,6 +26,8 @@ export type InstallOutcome = {
 export type CellCtx = {
   cellId: string;
   name: string;
+  /** The current host generation's end of the runtime-owned host/page link. */
+  link: CellLink;
   /** Build both artifacts once and remember them for `installGeneration`. */
   buildSource(): Promise<BuildOutcome>;
   /**

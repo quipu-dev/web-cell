@@ -8,6 +8,7 @@
 - `.stage` 要能整块替换：里面不放 harness 的自述（名字、版本、使用说明），那些属于设置页；空着的正文才是可改的正文。
 - 页面（`src/stage/`）与面板（`src/shell/`）、宿主（`src/host/`）的依赖方向由 `apply` 的边界检查锁定：stage 只能导入 react/react-dom、已安装的依赖（`deps.json` 里的包名）与 stage 内部；shell 只能导入 react、react-dom、react-markdown、remark-gfm、已安装的依赖与 shell 内部；页面（`src/ui/`、`src/shell/`、`src/stage/`）不能运行时导入宿主，宿主也不能运行时导入页面；两端只共享 `src/contract.ts` 的类型。样式只消费 `src/ui/tokens.css` 的变量。
 - 宿主与页面是两个产物：`src/host/main.ts` 导出 `createHost(ctx)`，`src/ui/main.tsx` 导出 `mount(container, cell)`。宿主不碰 DOM；页面拿到的 `cell` 是站点运行时的稳定接口（`src/contract.ts` 的 `CellApi`），宿主换代时页面不重挂。
+- 站点按 cell 路由独占租约，一个 cell 同时只在一个标签页打开；cell 内不会同时存在两份驱动同一会话的宿主。需要 cell 私有的宿主↔页面消息时，用运行时持有的 `ctx.link`（宿主）/`cell.link`（页面）：通道只连接当前一代宿主与当前页面，换代时重置，不跨代排队；对端不在时 `post` 返回 `false`，可用 `onPeer` 等待连接。消息不跨刷新、不跨标签页；普通状态和操作仍走 `CellEvent` / `CellApi`。
 - 页面样式自包含：`src/ui/base.css` 提供元素基线与移动端输入尺寸，`src/ui/tokens.css` 定义变量；站点启动层不给 cell 节点套样式。返回主页控件在 `src/shell/`，由 `src/ui/App.tsx` 调用 `cell.goHome()`，属于 cell 源码，可改可删。
 - 改完 `src/` 后调用 `apply`：它做边界检查、构建宿主与页面两个产物并写一代快照。宿主立即热替换；调用 `apply` 的那个回合在当前步骤结束时交给新宿主继续，下一次模型请求使用新工具与更新后的上下文。页面产物变了只提示读者：面板顶部有「更新」，点击就地换新，不自动刷新；读者可在设置里改为自动。构建失败、新宿主导入失败或源码没变时旧宿主与旧页面继续服务，错误回到下一轮上下文（没变时返回 unchanged）。
 - 类型检查用 `verify` 工具（浏览器内 `tsc --noEmit`，检查 `src/` 全部 `.ts/.tsx`，跳过 `*.test.ts`）；它只读、不构建，与 `apply` 互相独立。已安装依赖在 verify 里按 `any` 处理。

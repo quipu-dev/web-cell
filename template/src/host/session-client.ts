@@ -203,7 +203,9 @@ export class SessionClient {
   }
 
   async #call<T>(method: string, args: unknown[]): Promise<T> {
+    if (this.#disposed) throw new Error("会话客户端已关闭");
     const worker = await this.#ensureWorker();
+    if (this.#disposed) throw new Error("会话客户端已关闭");
     if (worker === null) {
       const local = this.#localStore() as unknown as Record<string, (...input: unknown[]) => Promise<T>>;
       const fn = local[method];

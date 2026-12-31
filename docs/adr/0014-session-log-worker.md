@@ -13,7 +13,7 @@
 2. 追加由 Worker 内的会话层完成：读文件尾部得到最后一条合法记录的 `seq` 和当前大小（只读尾部窗口，必要时扩大），再让底层以“每次操作打开一个 sync access handle → 校验 `getSize()` 等于预期大小 → 在末尾写入 → `flush` → 关闭”的方式追加。大小不等返回冲突并重读重试；打开遇到 `NoModificationAllowedError` 时退避重试；`createSyncAccessHandle` 缺失时退回整文件重写的旧行为。不依赖 Web Locks。
 3. 文件内容读取在 Worker 内使用 `getFile()` 快照（不拿独占句柄），只有追加走 sync handle；目录枚举、删除、指针写入仍用异步 OPFS API。每个 Worker 内同一 session 的追加按 Promise 队列串行化。
 4. `seq` 与记录格式逻辑位于 Worker 的会话层；主线程不再解析整份 JSONL（结构化克隆的读取仍在）。Worker 不改变 partial 继续写入 JSONL 的约定，也不引入上下文预算/裁剪。
-5. Worker 作为 cell 的源码文件随模板复制。多个标签页或新旧宿主只会通过独占句柄、大小校验与重试保证单条追加不丢；不阻止同一 cell 被多个标签页同时驱动回合。
+5. Worker 作为 cell 的源码文件随模板复制。多个标签页或新旧宿主只会通过独占句柄、大小校验与重试保证单条追加不丢；站点按 [0018](0018-cell-single-tab.md) 给 cell 路由独占租约，同一 cell 同时只在一个标签页打开，不再有多个标签页同时驱动同一 cell 的回合。
 
 ## 代价
 

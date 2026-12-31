@@ -166,4 +166,16 @@ describe("session client", () => {
     expect(typeof id).toBe("string");
     expect((await client.read(id)).length).toBe(0);
   });
+
+  it("refuses session writes after dispose instead of falling back to the local store", async () => {
+    const vfs = new MemoryVfs();
+    const client = new SessionClient(vfs as never, "cell-1", {
+      workerSource: async () => "export {};",
+      createWorker: () => makePeer() as never
+    });
+    expect(await client.current()).toBe("s-one");
+    client.dispose();
+    await expect(client.append("s-one", "message/user", { text: "late" })).rejects.toThrow("会话客户端已关闭");
+    expect(vfs.files.size).toBe(0);
+  });
 });

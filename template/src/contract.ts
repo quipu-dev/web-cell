@@ -44,6 +44,23 @@ export type CellEvent =
   | { type: "usage"; input?: number; output?: number; total?: number; cacheRead?: number; reasoning?: number; model?: string }
   | { type: "error"; error: string };
 
+/**
+ * The runtime-owned link between the current host generation and the current
+ * page generation of this cell tab. The runtime connects the ends only while
+ * both generations are current; a generation change resets the link and drops
+ * messages instead of carrying them across. Cell code cannot close it.
+ *
+ * `post` returns false when the peer is absent. `onPeer` reports the current
+ * state immediately and then every change. Messages are delivered only inside
+ * one connected host/page pair.
+ */
+export type CellLink = {
+  readonly peer: boolean;
+  post(message: unknown, transfer?: Transferable[]): boolean;
+  onMessage(listener: (message: unknown) => void): () => void;
+  onPeer(listener: (peer: boolean) => void): () => void;
+};
+
 /** One admitted picture, addressed by content. */
 export type AttachmentRef = {
   id: string;
@@ -86,6 +103,8 @@ export type CellApi = {
   readonly cellId: string;
   readonly name: string;
   readonly sessionId: string;
+  /** The current page generation's end of the runtime-owned host/page link. */
+  readonly link: CellLink;
   /** The host's current turn state; read when a page generation mounts mid-turn. */
   readonly running: boolean;
   subscribe(listener: (event: CellEvent) => void): () => void;
