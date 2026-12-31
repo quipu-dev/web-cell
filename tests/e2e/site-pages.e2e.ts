@@ -36,7 +36,7 @@ it('exposes cells, files and settings as separate destinations', async () => {
     return JSON.stringify({
       href: row?.querySelector(".cell-open")?.getAttribute("href") ?? "",
       filesHref: row?.querySelector(".menu-item")?.getAttribute("href") ?? "",
-      hasInlineFileEditor: !!document.querySelector("#files-page") || !!document.querySelector("#file-tree"),
+      hasInlineFileEditor: !!document.querySelector("#files-page") || !!document.getElementById("file-list"),
       hasMachineSection: !!document.querySelector("#machine-section") || !!document.querySelector("#storage-line"),
       active: document.querySelector("#site-nav a[aria-current='page']")?.dataset.page ?? ""
     });
@@ -96,7 +96,7 @@ it('exposes cells, files and settings as separate destinations', async () => {
   await waitFor(
     cdp,
     "scoped file listing rendered",
-    `!!document.querySelector("#files-page") && !!document.querySelector('#file-tree .tree-label[data-tree-dir="cells/${cellId}"]') && !!document.querySelector("#file-list .file-row")`
+    `!!document.querySelector("#files-page") && !!document.querySelector('#file-breadcrumb [data-dir-path="cells/${cellId}"][aria-current="page"]') && !!document.querySelector("#file-list .file-row")`
   );
   const filesPage = await cdp.evaluate(`document.getElementById("file-list").textContent`);
   assert(filesPage.includes("agent.json"), "the files page shows the opened cell directory");

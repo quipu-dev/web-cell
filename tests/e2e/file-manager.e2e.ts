@@ -21,8 +21,19 @@ const rowExpr = (name) =>
 const crumbExpr = (path) =>
   `!!document.querySelector('#file-breadcrumb [data-dir-path="${path.replace(/"/g, '\\"')}"][aria-current="page"]')`;
 
+const rowSelectedExpr = (name) =>
+  `(() => {
+    const row = [...document.querySelectorAll("#file-list tr.file-row")].find((item) => item.dataset.name === ${JSON.stringify(name)});
+    return row?.getAttribute("aria-selected") === "true";
+  })()`;
+
 async function root() {
-  await cdp.evaluate(`location.hash = "#/files"`);
+  await cdp.evaluate(`(() => {
+    const mode = document.getElementById("file-select-mode");
+    if (mode !== null && mode.getAttribute("aria-pressed") === "true") mode.click();
+    location.hash = "#/files";
+    return true;
+  })()`);
   await waitFor(
     cdp,
     "files root",
@@ -55,18 +66,37 @@ async function createFolder(name) {
   await waitForRow(name);
 }
 
-async function enterDir(path) {
-  await waitFor(cdp, `tree label ${path}`, `!!document.querySelector('#file-tree .tree-label[data-tree-dir="${path}"]')`);
-  await cdp.evaluate(`document.querySelector('#file-tree .tree-label[data-tree-dir="${path}"]').click()`);
-  await waitFor(cdp, `directory ${path}`, crumbExpr(path));
+async function clickRow(name) {
+  await waitForRow(name);
+  await cdp.evaluate(`(() => {
+    const row = [...document.querySelectorAll("#file-list tr.file-row")].find((item) => item.dataset.name === ${JSON.stringify(name)});
+    row.click();
+    return true;
+  })()`);
 }
 
 async function openRow(name) {
+  await clickRow(name);
+}
+
+async function enterDir(name) {
+  await clickRow(name);
+  await waitFor(cdp, `directory ${name}`, crumbExpr(name));
+}
+
+async function setSelectionMode(active) {
+  const wanted = active ? "true" : "false";
   await cdp.evaluate(`(() => {
-    const row = [...document.querySelectorAll("#file-list tr.file-row")].find((item) => item.dataset.name === ${JSON.stringify(name)});
-    row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    const mode = document.getElementById("file-select-mode");
+    if (mode.getAttribute("aria-pressed") !== ${JSON.stringify(wanted)}) mode.click();
     return true;
   })()`);
+  await waitFor(cdp, `selection mode ${wanted}`, `document.getElementById("file-select-mode").getAttribute("aria-pressed") === ${JSON.stringify(wanted)}`);
+}
+
+async function selectRow(name) {
+  await clickRow(name);
+  await waitFor(cdp, `row ${name} selected`, rowSelectedExpr(name));
 }
 
 async function uploadFiles(files) {
@@ -146,11 +176,8 @@ it("creates folders and text files by name and deletes a folder recursively", as
 
   await root();
   await waitForRow("fm-notes");
-  await cdp.evaluate(`(() => {
-    const row = [...document.querySelectorAll("#file-list tr.file-row")].find((item) => item.dataset.name === "fm-notes");
-    row.querySelector(".file-check").click();
-    return true;
-  })()`);
+  await setSelectionMode(true);
+  await selectRow("fm-notes");
   await waitFor(cdp, "selection bar", `!document.getElementById("file-selection-bar").hidden`);
   await cdp.evaluate(`document.getElementById("file-selection-delete").click()`);
   await waitFor(cdp, "delete confirmation", `!!document.querySelector(".site-dialog[open] button[value='confirm']")`);
@@ -158,6 +185,82 @@ it("creates folders and text files by name and deletes a folder recursively", as
   await waitForRow("fm-notes", false);
   assert((await existsAt(["fm-notes"])) === false, "deleting a folder removes its descendants");
   assert((await existsAt(["fm-notes", "fm-note.txt"])) === false, "the nested file is gone with its folder");
+});
+
+it("opens rows on a single click and only selects inside selection mode", async () => {
+  await root();
+  await createFolder("fm-click-dir");
+  await uploadFiles([{ name: "fm-click.txt", bytes: Array.from(new TextEncoder().encode("click\n")) }]);
+  await waitForRow("fm-click.txt");
+  assert(
+    await cdp.evaluate(`!document.getElementById("file-tree") && !document.getElementById("file-drawer-open")`),
+    "the permanent directory tree and its drawer entry are gone"
+  );
+  assert(
+    await cdp.evaluate(`getComputedStyle(document.querySelector("#file-list .file-col-check")).display === "none"`),
+    "row checkboxes are hidden outside selection mode"
+  );
+
+  await clickRow("fm-click.txt");
+  await waitFor(
+    cdp,
+    "single click opens the file",
+    `!document.getElementById("file-view").hidden && document.getElementById("file-title").textContent === "fm-click.txt"`
+  );
+  assert(
+    await cdp.evaluate(`document.getElementById("file-select-mode").hidden`),
+    "the selection-mode entry is hidden while viewing a file"
+  );
+  await cdp.evaluate(`document.getElementById("file-back").click()`);
+  await waitFor(cdp, "back at root after single click", `!document.getElementById("file-listing").hidden && ${crumbExpr("")}`);
+
+  await clickRow("fm-click-dir");
+  await waitFor(cdp, "single click opens the directory", crumbExpr("fm-click-dir"));
+  await cdp.evaluate(`document.querySelector('#file-breadcrumb [data-dir-path=""]').click()`);
+  await waitFor(cdp, "back at root via the breadcrumb", `!document.getElementById("file-listing").hidden && ${crumbExpr("")}`);
+
+  await setSelectionMode(true);
+  await waitFor(
+    cdp,
+    "selection checkboxes visible",
+    `getComputedStyle(document.querySelector("#file-list .file-col-check")).display !== "none"`
+  );
+  await selectRow("fm-click-dir");
+  assert(
+    await cdp.evaluate(`${crumbExpr("")} && ${rowExpr("fm-click.txt")}`),
+    "clicking a folder in selection mode selects it without entering"
+  );
+  await clickRow("fm-click.txt");
+  await waitFor(cdp, "multi selection", `document.getElementById("file-selection-count").textContent === "已选 2 项"`);
+  assert(
+    await cdp.evaluate(`!document.getElementById("file-listing").hidden`),
+    "clicking a file in selection mode toggles selection instead of opening it"
+  );
+  await setSelectionMode(false);
+  await waitFor(
+    cdp,
+    "selection mode exit",
+    `getComputedStyle(document.querySelector("#file-list .file-col-check")).display === "none" && document.getElementById("file-select-mode").getAttribute("aria-pressed") === "false"`
+  );
+  assert(
+    await cdp.evaluate(`![...document.querySelectorAll("#file-list tr.file-row")].some((row) => row.getAttribute("aria-selected") === "true")`),
+    "leaving selection mode clears the selected rows"
+  );
+});
+
+it("handles window and list resize events without runtime errors", async () => {
+  await root();
+  const before = cdp.events.length;
+  await cdp.evaluate(`(() => {
+    window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("scroll"));
+    return true;
+  })()`);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const failures = cdp.events
+    .slice(before)
+    .filter((entry) => entry.startsWith("exception:") || entry.startsWith("console.error"));
+  assert(failures.length === 0, `resize events produce no runtime errors: ${failures.join(" | ")}`);
 });
 
 it("uploads binary bytes unchanged, never opens them as text, and downloads them unchanged", async () => {
@@ -273,10 +376,10 @@ it("renames an entry and moves it with cut and paste, with no path input", async
   await uploadFiles([{ name: "fm-move-me.txt", bytes: Array.from(new TextEncoder().encode("move me\n")) }]);
   await waitForRow("fm-move-me.txt");
 
+  await setSelectionMode(true);
+  await selectRow("fm-move-me.txt");
   await cdp.evaluate(`(() => {
     const row = [...document.querySelectorAll("#file-list tr.file-row")].find((item) => item.dataset.name === "fm-move-me.txt");
-    const checkbox = row.querySelector(".file-check");
-    if (!checkbox.checked) checkbox.click();
     row.querySelector(".file-row-menu-button").click();
     return true;
   })()`);
@@ -286,15 +389,11 @@ it("renames an entry and moves it with cut and paste, with no path input", async
   await waitForRow("fm-moved.txt");
   await waitForRow("fm-move-me.txt", false);
   assert((await textAt(["fm-moved.txt"])) === "move me\n", "rename keeps the file bytes");
+  await waitFor(cdp, "renamed row stays selected", rowSelectedExpr("fm-moved.txt"));
 
-  await cdp.evaluate(`(() => {
-    const row = [...document.querySelectorAll("#file-list tr.file-row")].find((item) => item.dataset.name === "fm-moved.txt");
-    const checkbox = row.querySelector(".file-check");
-    if (!checkbox.checked) checkbox.click();
-    return true;
-  })()`);
   await cdp.evaluate(`document.getElementById("file-selection-cut").click()`);
   await waitFor(cdp, "paste available", `!document.getElementById("file-paste").hidden`);
+  await setSelectionMode(false);
   await enterDir("fm-move");
   await waitFor(cdp, "paste into target", `!document.getElementById("file-paste").hidden`);
   await cdp.evaluate(`document.getElementById("file-paste").click()`);
@@ -421,10 +520,9 @@ it("downloads a selected folder as a zip archive", async () => {
   await waitForRow("inside.txt");
   await root();
   await waitForRow("fm-zip");
+  await setSelectionMode(true);
+  await selectRow("fm-zip");
   await cdp.evaluate(`(() => {
-    const row = [...document.querySelectorAll("#file-list tr.file-row")].find((item) => item.dataset.name === "fm-zip");
-    const checkbox = row.querySelector(".file-check");
-    if (!checkbox.checked) checkbox.click();
     window.__fmZipBlobs = [];
     window.__fmOriginalCreateObjectURL = URL.createObjectURL;
     URL.createObjectURL = function (blob) {
@@ -483,4 +581,22 @@ it("sorts by size and refreshes the listing when the window regains focus", asyn
     return true;
   })()`);
   await waitForRow("fm-external.txt");
+});
+
+it("falls back to the parent when the current directory disappears", async () => {
+  await root();
+  await createFolder("fm-vanish");
+  await enterDir("fm-vanish");
+  await cdp.evaluate(`(async () => {
+    const root = await navigator.storage.getDirectory();
+    await root.removeEntry("fm-vanish", { recursive: true });
+    document.getElementById("file-refresh").click();
+    return true;
+  })()`);
+  await waitFor(
+    cdp,
+    "listing falls back to the parent",
+    `!document.getElementById("file-listing").hidden && ${crumbExpr("")}`
+  );
+  assert(await cdp.evaluate(`!${rowExpr("fm-vanish")}`), "the vanished directory is no longer listed");
 });

@@ -86,13 +86,67 @@ it('keeps the site pages inside a narrow viewport', async () => {
     await cdp.evaluate(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`),
     "the file listing has no horizontal overflow on a narrow screen"
   );
-  await cdp.evaluate(`document.getElementById("file-drawer-open").click()`);
+  assert(
+    await cdp.evaluate(`!document.getElementById("file-tree") && !document.getElementById("file-drawer-open")`),
+    "the permanent directory tree is gone on the mobile files page"
+  );
+  assert(
+    await cdp.evaluate(`getComputedStyle(document.querySelector("#file-list .file-col-check")).display === "none"`),
+    "row checkboxes stay hidden outside selection mode on mobile"
+  );
+  await cdp.evaluate(`document.getElementById("file-select-mode").click()`);
   await waitFor(
     cdp,
-    "mobile directory drawer",
-    `document.getElementById("files-page").classList.contains("is-tree-open") && !!document.querySelector("#file-tree .tree-label") && !document.getElementById("file-scrim").hidden`
+    "mobile selection mode",
+    `document.getElementById("files-page").dataset.selecting === "1" && getComputedStyle(document.querySelector("#file-list .file-col-check")).display !== "none"`
   );
-  await cdp.evaluate(`document.getElementById("file-tree-close").click()`);
+  await cdp.evaluate(`document.querySelector("#file-list tr.file-row").click()`);
+  await waitFor(
+    cdp,
+    "mobile row selection",
+    `document.querySelector("#file-list tr.file-row").getAttribute("aria-selected") === "true" && document.getElementById("file-view").hidden`
+  );
+  await cdp.evaluate(`document.getElementById("file-select-mode").click()`);
+  await waitFor(
+    cdp,
+    "mobile selection exit",
+    `document.getElementById("files-page").dataset.selecting === "" && getComputedStyle(document.querySelector("#file-list .file-col-check")).display === "none"`
+  );
+
+  await cdp.evaluate(`location.hash = "#/files/cells/${cellId}/src/stage"`);
+  await waitFor(
+    cdp,
+    "deep mobile directory",
+    `!!document.querySelector('#file-breadcrumb [data-dir-path="cells/${cellId}/src/stage"][aria-current="page"]')`
+  );
+  const crumbFold = JSON.parse(
+    await cdp.evaluate(`(() => {
+      const path = document.getElementById("file-breadcrumb");
+      return JSON.stringify({
+        more: !!path.querySelector(".path-more"),
+        menuOpen: path.querySelector(".path-menu")?.hidden === false,
+        nowrap: getComputedStyle(path).flexWrap === "nowrap",
+        fits: path.scrollWidth <= path.clientWidth + 1,
+        hiddenPaths: [...path.querySelectorAll(".path-menu [data-dir-path]")].map((item) => item.dataset.dirPath)
+      });
+    })()`)
+  );
+  assert(
+    crumbFold.more && !crumbFold.menuOpen && crumbFold.nowrap && crumbFold.fits,
+    "the mobile breadcrumb stays on one line and folds middle segments"
+  );
+  assert(
+    crumbFold.hiddenPaths.includes("cells") && crumbFold.hiddenPaths.includes(`cells/${cellId}`),
+    "folded ancestors remain available in the breadcrumb menu"
+  );
+  await cdp.evaluate(`document.querySelector(".path-more").click()`);
+  await waitFor(cdp, "breadcrumb menu", `document.querySelector(".path-menu")?.hidden === false`);
+  await cdp.evaluate(`document.querySelector('.path-menu [data-dir-path="cells"]').click()`);
+  await waitFor(
+    cdp,
+    "breadcrumb navigation",
+    `!!document.querySelector('#file-breadcrumb [data-dir-path="cells"][aria-current="page"]')`
+  );
 
   await cdp.evaluate(`location.hash = "#/files/cells/${cellId}/src/stage/App.tsx"`);
   await waitFor(
@@ -108,14 +162,14 @@ it('keeps the site pages inside a narrow viewport', async () => {
         overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
         fits: Math.abs(bar.height + page.height - innerHeight) <= 1,
         editorVisible: !document.getElementById("file-editor").hidden,
-        drawerButtonVisible: getComputedStyle(document.getElementById("file-drawer-open")).display !== "none"
+        selectModeHidden: getComputedStyle(document.getElementById("file-select-mode")).display === "none"
       });
     })()`)
   );
   assert(mobileFiles.overflowX === false, "the files page has no horizontal overflow on a narrow screen");
   assert(
-    mobileFiles.fits && mobileFiles.editorVisible && mobileFiles.drawerButtonVisible,
-    "the files page keeps the file view and directory drawer entry in the mobile viewport"
+    mobileFiles.fits && mobileFiles.editorVisible && mobileFiles.selectModeHidden,
+    "the files page keeps the file view in the mobile viewport and hides the selection entry while editing"
   );
 
   await cdp.evaluate(`location.hash = "#/settings"`);
