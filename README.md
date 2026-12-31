@@ -4,7 +4,7 @@
 
 web-cell 把 [Softlet](https://github.com/quipu-dev/softlet) 的 cell 模型带到一个静态站点里：没有后端、没有 Node 进程、没有数据库。一个 cell 的源码、依赖、会话、快照和附件都放在浏览器的 OPFS 里；用户和它对话，agent 直接修改这个 cell 的 TypeScript 源码，在浏览器内构建；宿主立即换新，页面构建就绪后提示读者就地更新。
 
-站点的固定入口是三个页面：**细胞**（打开、新建和备份细胞）、**文件**（直接编辑浏览器保存的文件）、**设置**（模型、存储和新建细胞模板）。
+站点的固定入口是三个页面：**细胞**（打开、新建和备份细胞）、**文件**（浏览、上传、下载和编辑浏览器保存的文件）、**设置**（模型、存储和新建细胞模板）。
 
 [在线使用](https://softlet.pages.dev) · [Softlet 参考实现](https://github.com/quipu-dev/softlet) · [架构决策](docs/adr/)
 

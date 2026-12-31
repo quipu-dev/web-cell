@@ -76,6 +76,24 @@ it('keeps the site pages inside a narrow viewport', async () => {
   assert(mobileCells.overflowX === false, "the cells page has no horizontal overflow on a narrow screen");
   assert(mobileCells.active === "cells", "the cells page stays in the mobile shell");
 
+  await cdp.evaluate(`location.hash = "#/files/cells/${cellId}"`);
+  await waitFor(
+    cdp,
+    "mobile file listing",
+    `!!document.querySelector("#files-page") && !document.getElementById("file-listing").hidden && !!document.querySelector("#file-list .file-row")`
+  );
+  assert(
+    await cdp.evaluate(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`),
+    "the file listing has no horizontal overflow on a narrow screen"
+  );
+  await cdp.evaluate(`document.getElementById("file-drawer-open").click()`);
+  await waitFor(
+    cdp,
+    "mobile directory drawer",
+    `document.getElementById("files-page").classList.contains("is-tree-open") && !!document.querySelector("#file-tree .tree-label") && !document.getElementById("file-scrim").hidden`
+  );
+  await cdp.evaluate(`document.getElementById("file-tree-close").click()`);
+
   await cdp.evaluate(`location.hash = "#/files/cells/${cellId}/src/stage/App.tsx"`);
   await waitFor(
     cdp,
@@ -90,12 +108,15 @@ it('keeps the site pages inside a narrow viewport', async () => {
         overflowX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
         fits: Math.abs(bar.height + page.height - innerHeight) <= 1,
         editorVisible: !document.getElementById("file-editor").hidden,
-        treeVisible: !!document.querySelector("#file-tree .tree-row")
+        drawerButtonVisible: getComputedStyle(document.getElementById("file-drawer-open")).display !== "none"
       });
     })()`)
   );
   assert(mobileFiles.overflowX === false, "the files page has no horizontal overflow on a narrow screen");
-  assert(mobileFiles.fits && mobileFiles.editorVisible && mobileFiles.treeVisible, "the files page keeps tree and editor in the mobile viewport");
+  assert(
+    mobileFiles.fits && mobileFiles.editorVisible && mobileFiles.drawerButtonVisible,
+    "the files page keeps the file view and directory drawer entry in the mobile viewport"
+  );
 
   await cdp.evaluate(`location.hash = "#/settings"`);
   await waitFor(cdp, "mobile settings page", `!!document.querySelector("#settings-page")`);

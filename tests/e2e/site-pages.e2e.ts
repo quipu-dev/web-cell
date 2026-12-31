@@ -95,10 +95,10 @@ it('exposes cells, files and settings as separate destinations', async () => {
   await cdp.evaluate(`location.hash = "#/files/cells/${cellId}"`);
   await waitFor(
     cdp,
-    "scoped file tree rendered",
-    `!!document.querySelector("#files-page") && !!document.querySelector('#file-tree .tree-row[data-path="cells/${cellId}"][aria-expanded="true"]')`
+    "scoped file listing rendered",
+    `!!document.querySelector("#files-page") && !!document.querySelector('#file-tree .tree-label[data-tree-dir="cells/${cellId}"]') && !!document.querySelector("#file-list .file-row")`
   );
-  const filesPage = await cdp.evaluate(`document.querySelector("#file-tree").textContent`);
+  const filesPage = await cdp.evaluate(`document.getElementById("file-list").textContent`);
   assert(filesPage.includes("agent.json"), "the files page shows the opened cell directory");
   assert(
     await cdp.evaluate(`document.querySelector("#site-nav a[aria-current='page']")?.dataset.page === "files"`),
