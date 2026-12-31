@@ -283,7 +283,16 @@ export async function startModel({ getCellId, getRegistryBaseURL }) {
       return;
     }
     if (text.includes("自动更新页面")) {
-      sse(res, toolCallEvents([jsWriteFile(cellId, "src/stage/App.tsx", STAGE_AUTO), { name: "apply", args: {} }]));
+      sse(
+        res,
+        toolCallEvents([
+          jsWriteFile(cellId, "src/stage/App.tsx", STAGE_AUTO),
+          { name: "apply", args: {} },
+          // Hold the turn open after apply so the scenario can observe the page
+          // swap during the stream instead of only after the turn ends.
+          { name: "js", args: { code: "await new Promise((r) => setTimeout(r, 5000)); return 'hold';" } }
+        ])
+      );
       return;
     }
     if (text.includes("hello")) {

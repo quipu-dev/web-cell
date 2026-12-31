@@ -227,12 +227,12 @@ export function App(props: { cell: CellApi }) {
     }
   }, [cell]);
 
-  // Automatic updates wait for a safe point: while a turn streams its events
-  // own the transcript, so the swap happens when the stream ends.
+  // A fresh page reloads the transcript from the session log and subscribes to
+  // the running turn, so the swap does not need to wait for the stream to end.
   useEffect(() => {
-    if (!updateState.available || !autoUpdate || streaming || autoFailed) return;
+    if (!updateState.available || !autoUpdate || autoFailed) return;
     void applyUpdate();
-  }, [updateState.available, autoUpdate, streaming, autoFailed, applyUpdate]);
+  }, [updateState.available, autoUpdate, autoFailed, applyUpdate]);
 
   const apply = async (): Promise<{ ok: boolean; revision?: number; log?: string }> => {
     const result = await cell.applyNow();

@@ -85,7 +85,7 @@ it('installs dependencies from a registry and bundles their chunks', async () =>
   assert(true, "stage imports installed packages and shares the vendor React instance");
 });
 
-it('updates the page automatically at the end of a turn when selected', async () => {
+it('updates the page automatically while a turn streams when selected', async () => {
   const autoSet = await cdp.evaluate(`(() => {
     const button = [...document.querySelectorAll('.cell-segmented [role="radio"]')].find((item) => item.textContent === "自动更新界面");
     if (!button) return "";
@@ -97,13 +97,15 @@ it('updates the page automatically at the end of a turn when selected', async ()
   await cdp.evaluate(`window.__webCell.cell.send("自动更新页面")`);
   await waitFor(
     cdp,
-    "stage auto-updates",
-    `document.querySelector(".stage") && document.querySelector(".stage").textContent.includes("Auto-updated cell")`
+    "stage auto-updates during the streaming turn",
+    `window.__webCell && window.__webCell.cell.running === true &&
+      document.querySelector(".stage") && document.querySelector(".stage").textContent.includes("Auto-updated cell")`,
+    20_000
   );
   await waitFor(cdp, "auto update turn settled", "window.__webCell && window.__webCell.cell.running === false");
   assert(
     await cdp.evaluate(`window.__probeAutoMarker === "kept" && !document.querySelector(".cell-stale button")`),
-    "the page updates in place after the stream ends and offers no manual prompt"
+    "the page updates in place before the stream ends and offers no manual prompt"
   );
   const manualSet = await cdp.evaluate(`(() => {
     const button = [...document.querySelectorAll('.cell-segmented [role="radio"]')].find((item) => item.textContent === "手动更新界面");
