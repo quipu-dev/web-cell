@@ -151,6 +151,28 @@ async function main() {
   await cp(join(wasmDir, "esm", "browser.js"), join(out, "esbuild", "esbuild.js"));
   await cp(join(wasmDir, "esbuild.wasm"), join(out, "esbuild", "esbuild.wasm"));
 
+  // The cell artifact cache survives ordinary site deploys, so its key must
+  // track only the build runtime. Hash the compiler, worker, resolver and
+  // token/cache format; the generated module replaces the source stub.
+  const buildRuntime = createHash("sha256");
+  for (const file of [
+    "build-tokens.js",
+    "build-cache.js",
+    "cell-build.js",
+    "esbuild-worker.js",
+    "esbuild/esbuild.js",
+    "esbuild/esbuild.wasm"
+  ]) {
+    buildRuntime.update(file);
+    buildRuntime.update("\0");
+    buildRuntime.update(await readFile(join(out, file)));
+    buildRuntime.update("\0");
+  }
+  await writeFile(
+    join(out, "build-runtime.js"),
+    `export const BUILD_RUNTIME_VERSION = ${JSON.stringify(buildRuntime.digest("hex"))};\n`
+  );
+
   // 5. TypeScript compiler, libs and @types for the verify Worker
   const tsLibDir = join(root, "node_modules", "typescript", "lib");
   await mkdir(join(out, "ts", "lib"), { recursive: true });

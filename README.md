@@ -43,6 +43,7 @@ config/                 这台浏览器的机器配置
   credentials.env       模型密钥
 
 system/template/        站点缓存的新建 cell 模板快照
+system/build-cache/     每个 cell 最近一次成功构建（不进入导出）
 ```
 
 `cells/`、`config/` 和 `system/` 都只是 OPFS 里的目录。细胞工具可以通过 `cells/...`、`config/...` 这样的路径直接访问它们，所以同一 origin 是一个信任边界，而不是多个 cell 之间的权限边界。密钥不会进入版本控制中的文件、`cells/` 目录或导出 zip，但同源页面和 cell 代码可以读取 `config/credentials.env`；不要在这里放共享或生产密钥。
@@ -51,9 +52,9 @@ system/template/        站点缓存的新建 cell 模板快照
 
 1. **站点启动层**（`site/`）是静态站点：细胞、文件、设置页面，模板缓存、构建 Worker、加载面与失败面。它不导入任何 cell 代码。
 2. **新建 cell**：从模板快照复制到 OPFS 的 `cells/<id>/`，改写 `agent.json`；模板不完整时先下载到 `system/template/`。
-3. **打开 cell**：读取 cell 自己的 vendor，在 Worker 里用 esbuild-wasm 分别构建宿主入口 `src/host/main.ts` 与页面入口 `src/ui/main.tsx`。站点把宿主与页面作为两代分别装入：宿主不碰 DOM，页面拿到站点运行时的稳定 cell 接口；正文、浮球、面板和返回主页按钮都由页面源码渲染。同一个 cell 路由同时只在一个标签页打开，其他标签页显示占用面。
+3. **打开 cell**：读取 cell 自己的 vendor；按 `src/**`、可用裸说明符和构建运行时版本查找这个 cell 最近一次成功构建。命中时直接装入，未命中才在 Worker 里用 esbuild-wasm 构建宿主入口 `src/host/main.ts` 与页面入口 `src/ui/main.tsx`。构建产物以 `__CELL_IMPORT:` 占位裸导入，装入前替换为当前 vendor/依赖 blob URL。站点把宿主与页面作为两代分别装入：宿主不碰 DOM，页面拿到站点运行时的稳定 cell 接口；正文、浮球、面板和返回主页按钮都由页面源码渲染。同一个 cell 路由同时只在一个标签页打开，其他标签页显示占用面。
 4. **对话**：agent 通过 `js` / `read_image` / `apply` / `deps` / `verify` / `test` 工作。文件操作全部在 `js` 里用 OPFS 原生 API 完成，Worker 不注入 helper；`read_image` 只按路径把图片读进上下文；`js` 在 Web Worker 里执行；`verify` 跑 `tsc --noEmit`；`test` 在隐藏同源 iframe 里跑浏览器测试；`deps` 安装 npm 包。
-5. **采纳**：源文件写入立即落到 OPFS。`apply` 检查模块导入边界、构建宿主与页面、比较产物摘要、写一代快照。宿主立即热替换：调用 `apply` 的回合在当前工具步骤结束后交给新宿主继续，下一次模型请求使用新工具与更新后的上下文；页面构建只标记待更新，读者在面板顶部点「更新」后就地换新（可在设置里改为回合结束后自动）。构建失败时旧代码继续服务。
+5. **采纳**：源文件写入立即落到 OPFS。`apply` 检查模块导入边界、构建宿主与页面（未命中缓存时）、比较产物摘要、写一代快照。宿主立即热替换：调用 `apply` 的回合在当前工具步骤结束后交给新宿主继续，下一次模型请求使用新工具与更新后的上下文；页面构建只标记待更新，读者在面板顶部点「更新」后就地换新（可在设置里改为回合结束后自动）。构建失败时旧代码继续服务。
 
 站点与 cell 之间只有少量契约：站点提供文件/存储、构建能力、稳定的 `cell` 调用面、当前宿主与当前页面之间的 `CellLink`、`goHome()` 和启动界面；cell 的可见界面归 cell 自己。页面源码不运行时导入宿主，宿主不导入页面，两端只用 `src/contract.ts` 的类型互认。`CellLink` 按代连接、换代重置，不跨代排队；普通事件与方法仍走 `CellEvent` / `CellApi`。站点 CSS 不匹配 cell 节点，cell 自带元素基线（`src/ui/base.css`）。站点不导入 cell 代码，也不提供升级通道：模板更新只影响之后新建的 cell，已有 cell 是冻结副本。
 
@@ -101,9 +102,9 @@ pnpm deploy     # 构建并用 wrangler 部署到 Cloudflare Pages
 
 | 路径 | 作用 |
 |---|---|
-| `site/` | 启动层：细胞、文件、设置页面，模板缓存、OPFS 适配、路由、esbuild-wasm 构建与测试打包 Worker、依赖打包 Worker、类型检查 Worker、隐藏测试 iframe、cell 运行时代理与宿主/页面换代 |
+| `site/` | 启动层：细胞、文件、设置页面，模板缓存与 cell 构建缓存、OPFS 适配、路由、esbuild-wasm 构建与测试打包 Worker、依赖打包 Worker、类型检查 Worker、隐藏测试 iframe、cell 运行时代理与宿主/页面换代 |
 | `template/` | 种子 cell：`src/host`（存储、会话、模型、工具、apply；入口 `main.ts`）、`src/ui`（页面胶水、元素基线、tokens；入口 `main.tsx`）、`src/shell`（对话面板外壳）、`src/stage`（正文，默认空）、`src/contract.ts`（稳定调用面类型） |
-| `scripts/build.mjs` | 产出 `dist/site/`：拷贝站点与模板、生成带版本和逐文件 SHA-256 的模板清单、预打包 React 等 vendor、拷贝 esbuild-wasm |
+| `scripts/build.mjs` | 产出 `dist/site/`：拷贝站点与模板、生成带版本和逐文件 SHA-256 的模板清单、预打包 React 等 vendor、拷贝 esbuild-wasm、生成构建运行时版本 |
 | `tests/support/` | 浏览器场景 harness：CDP、Chrome 启动、静态站点/stub 模型/registry 服务器、隔离环境 |
 | `tests/unit/`、`tests/integration/` | 站点纯函数单测与跨层集成测试（Node） |
 | `tests/e2e/` | 按功能拆分的 headless Chrome 场景（含最小 OPFS/Worker 页面测试） |

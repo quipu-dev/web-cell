@@ -6,6 +6,13 @@
  * from outside.
  */
 import * as opfs from "./opfs.js";
+import {
+  cellBuildInputKey,
+  readCellBuild,
+  removeCellBuild,
+  renderCellBuild,
+  writeCellBuild
+} from "./build-cache.js";
 import { acquireCellLease } from "./cell-lease.js";
 import { createCellLinkBroker } from "./cell-link.js";
 import { disposeSite, renderSite } from "./home.js";
@@ -788,24 +795,87 @@ function setPagePending(state, build) {
 
 async function buildCellSource(state) {
   state.pendingBuild = null;
-  const outcome = await state.build.build(state.cellId, await state.bareUrls());
-  if (!outcome.ok) return { ok: false, log: outcome.log ?? "构建失败" };
-  const hostDigest = await sha256Hex(outcome.host);
-  const pageDigest = await sha256Hex(`${outcome.page}\n/* css */\n${outcome.css ?? ""}`);
+  const built = await buildCellArtifacts(state);
+  if (!built.ok) return { ok: false, log: built.log };
   state.pendingBuild = {
-    host: outcome.host,
-    page: outcome.page,
-    css: outcome.css ?? "",
-    hostDigest,
-    pageDigest,
-    log: outcome.log ?? ""
+    host: built.host,
+    page: built.page,
+    css: built.css,
+    hostDigest: built.hostDigest,
+    pageDigest: built.pageDigest,
+    log: built.log
   };
   return {
     ok: true,
-    log: outcome.log ?? "",
-    changedHost: hostDigest !== state.artifactHostDigest,
-    changedPage: pageDigest !== state.artifactPageDigest
+    log: built.log,
+    changedHost: built.hostDigest !== state.artifactHostDigest,
+    changedPage: built.pageDigest !== state.artifactPageDigest
   };
+}
+
+async function finishBuild(rendered, log) {
+  const hostDigest = await sha256Hex(rendered.host);
+  const pageDigest = await sha256Hex(`${rendered.page}\n/* css */\n${rendered.css}`);
+  return {
+    ok: true,
+    host: rendered.host,
+    page: rendered.page,
+    css: rendered.css,
+    hostDigest,
+    pageDigest,
+    log
+  };
+}
+
+/**
+ * The one place that turns a cell's source into rendered host/page artifacts.
+ * A cache hit returns before `getBuilder()` runs, so an unchanged cell skips
+ * the esbuild-wasm worker entirely. Cache reads and writes are best effort:
+ * the build result still serves when the cache is unavailable or corrupt.
+ */
+async function buildCellArtifacts(state) {
+  const bindings = await state.bareUrls();
+  const bindingNames = Object.keys(bindings);
+  let key = null;
+  let cached = null;
+  try {
+    key = await cellBuildInputKey(state.cellId, bindingNames);
+    cached = await readCellBuild(state.cellId, key);
+  } catch {
+    // Nothing to reuse; fall through to the ordinary build.
+  }
+  if (cached !== null) {
+    try {
+      return await finishBuild(renderCellBuild(cached, bindings), cached.log);
+    } catch {
+      // The record no longer matches the current bindings. Drop it and rebuild.
+      await removeCellBuild(state.cellId);
+    }
+  }
+  let outcome;
+  try {
+    outcome = await getBuilder().build(state.cellId, bindings);
+  } catch (error) {
+    return { ok: false, log: error instanceof Error ? error.stack ?? error.message : String(error) };
+  }
+  if (!outcome.ok) return { ok: false, log: outcome.log ?? "构建失败" };
+  const raw = { host: outcome.host, page: outcome.page, css: outcome.css ?? "" };
+  const log = outcome.log ?? "";
+  let rendered;
+  try {
+    rendered = renderCellBuild(raw, bindings);
+  } catch (error) {
+    return { ok: false, log: error instanceof Error ? error.message : String(error) };
+  }
+  if (key !== null) {
+    try {
+      const after = await cellBuildInputKey(state.cellId, bindingNames);
+      if (after === key) await writeCellBuild(state.cellId, key, { ...raw, log });
+    } catch {
+      // Caching is best effort; the build itself already succeeded.
+    }
+  }
+  return await finishBuild(rendered, log);
 }
 
 async function installGeneration(state, options = {}) {
@@ -1077,7 +1147,6 @@ async function openCell(cellId) {
     updatingPage: false,
     activating: false,
     bareUrls: null,
-    build: null,
     cell: null,
     vendorFiles: null,
     testRuntimeUrl: null,
@@ -1120,9 +1189,7 @@ async function openCell(cellId) {
   if (current !== state) return;
   state.name = name;
   document.title = `${name} · Softlet`;
-  const builder = getBuilder();
   const depsCache = new Map();
-  state.build = builder;
   state.bareUrls = async () => ({
     ...vendor.bare,
     ...(await loadDependencies(cellId, vendor.files, depsCache))
@@ -1131,7 +1198,7 @@ async function openCell(cellId) {
   setLoadingText("正在构建页面…");
   let first;
   try {
-    first = await builder.build(cellId, await state.bareUrls());
+    first = await buildCellArtifacts(state);
   } catch (error) {
     if (current !== state) return;
     showCellError(`构建失败：\n${error?.stack || error}`);
@@ -1144,11 +1211,9 @@ async function openCell(cellId) {
     await appendLog(cellId, `open build failed: ${String(first.log).slice(0, 500)}`);
     return;
   }
-  const hostDigest = await sha256Hex(first.host);
-  const pageDigest = await sha256Hex(`${first.page}\n/* css */\n${first.css ?? ""}`);
-  state.artifactHostDigest = hostDigest;
-  state.artifactPageDigest = pageDigest;
-  state.loadedPageDigest = pageDigest;
+  state.artifactHostDigest = first.hostDigest;
+  state.artifactPageDigest = first.pageDigest;
+  state.loadedPageDigest = first.pageDigest;
   setLoadingText("正在启动宿主…");
   let host;
   let hostEnd = null;
@@ -1162,7 +1227,7 @@ async function openCell(cellId) {
       return;
     }
     const off = host.subscribe((event) => forwardHostEvent(state, host, event));
-    state.host = { instance: host, digest: hostDigest, off, end: hostEnd };
+    state.host = { instance: host, digest: first.hostDigest, off, end: hostEnd };
     hostEnd.attach();
     await host.activate();
   } catch (error) {
@@ -1319,6 +1384,7 @@ async function importCell(file) {
 
 async function deleteCell(id) {
   await opfs.remove(`cells/${id}`);
+  await removeCellBuild(id);
 }
 
 /** Open a cell fresh from disk; reloads the page when it is already open. */

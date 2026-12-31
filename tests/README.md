@@ -32,7 +32,7 @@ e2e 是外层校验。
 - `pnpm test:e2e`：浏览器场景（headless Chrome）。先 `pnpm build`，再跑
   `vitest.e2e.config.ts` 收录的 `tests/e2e/**/*.e2e.ts`。每个文件启动独立的静态站点、
   stub 模型、registry 和浏览器；临时 profile 与端口由 harness 分配并清理。除了创建、
-  构建、换代、页面更新、工具、依赖、类型检查、文件页、PWA 和移动端场景，还包括：
+  构建、换代、页面更新、构建缓存、工具、依赖、类型检查、文件页、PWA 和移动端场景，还包括：
   - 用真实 `test` 工具运行模板全部 cell 测试的契约场景；它证明模板测试全部浏览器可跑；
   - 通过临时 cell 夹具验证失败、Node 导入、语法错误、无用例文件、真实 DOM/CSS、文件隔离
     和过滤等运行器行为。

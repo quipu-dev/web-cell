@@ -1,11 +1,13 @@
 /**
  * Build worker: bundles the host entry (`cells/<id>/src/host/main.ts`) and the
  * page entry (`cells/<id>/src/ui/main.tsx`) with esbuild-wasm, reading the
- * cell's files straight from OPFS. Bare imports resolve to the cell's
- * prebundled vendor blob URLs (passed in by the page), so every generation
- * shares one React instance.
+ * cell's files straight from OPFS. Bare imports become stable tokens; the page
+ * binds those tokens to its current vendor/dependency blob URLs before
+ * importing, so every generation shares one React instance and a cached
+ * artifact is not tied to one page load.
  */
 import * as esbuild from "/esbuild/esbuild.js";
+import { cellImportToken } from "/build-tokens.js";
 import {
   formatMessage,
   initEsbuild,
@@ -34,8 +36,9 @@ self.onmessage = async (event) => {
             const resolved = await resolveFile(cellId, args.path.slice(1));
             return resolved ? { path: resolved, namespace: "cell" } : { errors: [{ text: `找不到 ${args.path}` }] };
           }
-          const url = vendorUrls[args.path];
-          if (url) return { path: url, external: true };
+          if (Object.prototype.hasOwnProperty.call(vendorUrls, args.path)) {
+            return { path: cellImportToken(args.path), external: true };
+          }
           return {
             errors: [
               {
