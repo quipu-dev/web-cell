@@ -5,11 +5,11 @@
  * even when the provider interleaved thought and answer deltas.
  */
 import { describe, expect, it } from "vitest";
-import { historyItems } from "../../template/src/host/history.js";
-import type { SessionRecord } from "../../template/src/host/session.js";
-import { groupTurns } from "../../template/src/shell/transcript.js";
-import { applyChatEvent } from "../../template/src/ui/live.js";
-import type { Item } from "../../template/src/shell/types.js";
+import { historyItems } from "../host/history.js";
+import type { SessionRecord } from "../host/session.js";
+import { groupTurns } from "../shell/transcript.js";
+import { applyChatEvent } from "./live.js";
+import type { Item } from "../shell/types.js";
 
 let seq = 0;
 function record(type: string, data: Record<string, unknown>, time = 1000 + seq): SessionRecord {

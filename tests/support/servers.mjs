@@ -265,6 +265,15 @@ export async function startModel({ getCellId, getRegistryBaseURL }) {
       sse(res, toolCallEvents([{ name: "read_image", args: { path: "probe-dot.png" } }]));
       return;
     }
+    if (text.includes("运行测试")) {
+      const rest = text.slice(text.indexOf("运行测试") + "运行测试".length).trim();
+      const parts = rest === "" ? [] : rest.split(/\s+/);
+      const args = {};
+      if (parts.length > 0) args.path = parts[0];
+      if (parts.length > 1) args.name = parts.slice(1).join(" ");
+      sse(res, toolCallEvents([{ name: "test", args }]));
+      return;
+    }
     if (text.includes("js 写")) {
       const code = [
         "const root = await navigator.storage.getDirectory();",

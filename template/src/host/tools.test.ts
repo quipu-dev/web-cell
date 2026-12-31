@@ -1,23 +1,70 @@
 import { describe, expect, it } from "vitest";
 import type { Vfs } from "./vfs.js";
 import type { AttachmentStore } from "./attachments.js";
+import type { TestRunResult } from "./test-types.js";
 import { createTools } from "./tools.js";
 
 const context = { signal: new AbortController().signal, turnId: "t1", toolCallId: "c1" };
 
-function surface(vfs = {} as Vfs, attachments = {} as AttachmentStore) {
+function surface(
+  vfs = {} as Vfs,
+  attachments = {} as AttachmentStore,
+  runTests: (options: { path?: string; name?: string }, signal?: AbortSignal) => Promise<TestRunResult> = async () => ({
+    files: [],
+    total: 0,
+    passed: 0,
+    failed: 0,
+    durationMs: 0
+  })
+) {
   return createTools({
     vfs,
     attachments,
-    apply: async () => ({ text: "applied" })
+    apply: async () => ({ text: "applied" }),
+    runTests
   });
 }
 
 describe("tool surface", () => {
-  it("exposes js, read_image, apply, deps and verify", () => {
+  it("exposes js, read_image, apply, deps, verify and test", () => {
     const { tools, byName } = surface();
-    expect([...byName.keys()].sort()).toEqual(["apply", "deps", "js", "read_image", "verify"]);
-    expect(tools.map((tool) => tool.name).sort()).toEqual(["apply", "deps", "js", "read_image", "verify"]);
+    expect([...byName.keys()].sort()).toEqual(["apply", "deps", "js", "read_image", "test", "verify"]);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["apply", "deps", "js", "read_image", "test", "verify"]);
+  });
+
+  it("documents the browser test environment and passes tool filters through", async () => {
+    const test = surface().byName.get("test");
+    expect(test).toBeDefined();
+    expect(test?.description).toContain("iframe");
+    expect(test?.description).toContain("Node");
+    expect(test?.description).toContain("不构建");
+    expect(test?.parameters).toMatchObject({ additionalProperties: false });
+    const calls: Array<{ path?: string; name?: string }> = [];
+    const result = await surface({} as Vfs, {} as AttachmentStore, async (options) => {
+      calls.push(options);
+      return {
+        files: [
+          {
+            file: "src/host/example.test.ts",
+            total: 1,
+            passed: 0,
+            failed: 1,
+            durationMs: 1,
+            failures: [{ name: "example", message: "boom" }]
+          }
+        ],
+        total: 1,
+        passed: 0,
+        failed: 1,
+        durationMs: 1
+      };
+    })
+      .byName.get("test")!
+      .run({ path: "src/host/example.test.ts", name: "example" }, context);
+    expect(calls).toEqual([{ path: "src/host/example.test.ts", name: "example" }]);
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("测试失败");
+    expect(result.text).toContain("boom");
   });
 
   it("documents native OPFS access without injected helpers", () => {

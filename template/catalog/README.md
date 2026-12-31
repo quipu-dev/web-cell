@@ -7,5 +7,6 @@
 - `apply.md`：`apply` 的校验、构建、快照与热替换。
 - `deps.md`：`deps` 工具的依赖安装、打包与 `deps.json`。
 - `verify.md`：`verify` 的浏览器内类型检查。
+- `test.md`：`test` 工具的浏览器测试运行、分层与结果。
 - `config.md`：机器级 `config/` 四文件与细胞级 `config.json`、解析顺序与失败上限。
 - `read-image.md`：`read_image` 的路径规则、图片附件存储与工具消息里的图片。

@@ -78,8 +78,8 @@ it('creates, opens and configures a cell without leaving the homepage', async ()
   cellId = createdId;
   const toolNames = await cdp.evaluate(`JSON.stringify([...window.__webCell.cell.tools.byName.keys()].sort())`);
   assert(
-    toolNames === JSON.stringify(["apply", "deps", "js", "read_image", "verify"]),
-    "the cell exposes js/read_image/apply/deps/verify"
+    toolNames === JSON.stringify(["apply", "deps", "js", "read_image", "test", "verify"]),
+    "the cell exposes js/read_image/apply/deps/verify/test"
   );
   const noJobsTab = await cdp.evaluate(`![...document.querySelectorAll(".cell-tab")].some((b) => b.id === "cell-tab-jobs")`);
   assert(noJobsTab, "the browser cell shell has no jobs tab");

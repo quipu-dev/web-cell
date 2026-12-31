@@ -11,6 +11,7 @@ import { SessionClient } from "./session-client.js";
 import { buildSystemPrompt, buildBlocks, renderBlock, blockDigest } from "./prompt.js";
 import { streamChat, errorMessageOf, randomId, type ChatContentPart, type ChatMessage } from "./model.js";
 import { createTools, type ToolDef, type ToolResult } from "./tools.js";
+import { TestRunner } from "./test-runner.js";
 import { applyChanges, appendRunLog } from "./apply.js";
 import { historyItems } from "./history.js";
 import { AttachmentStore, imageRefList, imageRefOf, type ImageRef } from "./attachments.js";
@@ -73,6 +74,7 @@ export class Cell {
     activeWorkers: Map<string, () => void>;
     dispose(): void;
   };
+  readonly testRunner: TestRunner;
   name: string;
   systemPrompt = buildSystemPrompt();
   sessionId = "";
@@ -92,10 +94,12 @@ export class Cell {
     this.vfs = new Vfs(ctx.cellId);
     this.sessions = new SessionClient(this.vfs, ctx.cellId);
     this.attachments = new AttachmentStore(this.vfs);
+    this.testRunner = new TestRunner(this.vfs, (entry, options) => ctx.runTestFile(entry, options));
     this.tools = createTools({
       vfs: this.vfs,
       attachments: this.attachments,
-      apply: (context) => this.applyNow({ fromTool: context !== undefined })
+      apply: (context) => this.applyNow({ fromTool: context !== undefined }),
+      runTests: (options, signal) => this.testRunner.run(options, signal)
     });
   }
 

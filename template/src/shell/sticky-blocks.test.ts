@@ -1,12 +1,12 @@
 /**
- * The pinned block headers as CSS text. jsdom has no layout, so the rendering
- * specs cannot show whether the pinning resolves; these read the declarations
- * the pinning and the folding compensation depend on.
+ * The pinned block headers as CSS text. These read the declarations the
+ * pinning and the folding compensation depend on; the browser test runner
+ * resolves the same raw import from the cell's files.
  */
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import cssText from "./shell.css?raw";
 
-const css = readFileSync(new URL("./shell.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
+const css = cssText.replace(/\/\*[\s\S]*?\*\//g, " ");
 
 function declarations(selector: string): string[] {
   const escaped = selector

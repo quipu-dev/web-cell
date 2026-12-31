@@ -16,6 +16,8 @@ import {
   splitList
 } from "./deps.js";
 import { Verifier } from "./verify.js";
+import { formatTestResult } from "./test.js";
+import type { TestRunOptions, TestRunResult } from "./test-types.js";
 
 export type ToolResult = {
   text: string;
@@ -132,6 +134,7 @@ export type ToolDeps = {
   vfs: Vfs;
   attachments: AttachmentStore;
   apply: (context?: ToolContext) => Promise<ToolResult>;
+  runTests: (options: TestRunOptions, signal?: AbortSignal) => Promise<TestRunResult>;
 };
 
 export function createTools(deps: ToolDeps): {
@@ -295,6 +298,40 @@ export function createTools(deps: ToolDeps): {
       "已安装的依赖（deps.json 里的包）在 verify 里按 any 处理，不做类型检查。"
     ],
     async (_args, context) => verifier.run(deps.vfs.cellId, context.signal)
+  );
+
+  define(
+    "test",
+    "运行当前 cell 的浏览器内测试：读取 src/**/*.test.ts(x)，用 esbuild-wasm 打包后在隐藏的同源 iframe 里执行，返回通过/失败摘要。测试在浏览器环境运行：没有 Node 内置模块、没有 npm、没有 shell；可用真实 DOM/CSS/OPFS/Worker，不要依赖 jsdom。只读检查，不改文件、不构建宿主/页面、不换代码；测试和被测试源码是当前 OPFS 里的版本。path 可以限制到某个测试文件或目录，name 按测试名子串过滤。站点级端到端测试（真实站点启动、模型、registry、宿主/页面换代）不在这里运行，需要仓库的 pnpm test:e2e。",
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        path: { type: "string", description: "可选：只运行这个 src 下的测试文件或目录，例如 src/host/history.test.ts 或 src/shell" },
+        name: { type: "string", description: "可选：只运行测试名包含这串文字的用例" }
+      }
+    },
+    "运行 cell 的浏览器测试；path/name 可过滤；失败用例返回错误。",
+    [
+      "改了源码或测试后先跑受影响的测试，再跑全部；测试通过不代表类型或构建通过：类型用 verify，构建/换代码用 apply。",
+      "测试运行在浏览器 iframe：不能 import node:fs 等 Node 内置模块，不能用 jsdom；浏览器能力和真实 DOM 可用。",
+      "测试文件放在源码旁：src/**/*.test.ts(x)。需要真实 DOM/CSS 的测试用 *.browser.test.ts(x)；普通测试也要能在浏览器通过。",
+      "测试失败会计入本回合的失败工具结果（maxFailures）；先读完一次失败信息、改完再重跑，不要原样反复调用。",
+      "test 只读当前 OPFS 源码，不调用 apply、不换代；站点级 e2e（真实站点启动、模型、registry、页面换代）不在 cell 工具范围内。"
+    ],
+    async (args, context) => {
+      const path = typeof args.path === "string" && args.path.trim() !== "" ? args.path.trim() : undefined;
+      const name = typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
+      try {
+        const result = await deps.runTests(
+          { ...(path === undefined ? {} : { path }), ...(name === undefined ? {} : { name }) },
+          context.signal
+        );
+        return formatTestResult(result);
+      } catch (error) {
+        return { text: `测试运行失败：${error instanceof Error ? error.message : String(error)}`, isError: true };
+      }
+    }
   );
 
   const byName = new Map(tools.map((tool) => [tool.name, tool]));

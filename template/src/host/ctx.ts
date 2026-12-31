@@ -1,5 +1,7 @@
 /** What the stable cell runtime lends a host generation: building, swapping
- * generations, handing a turn off, and leaving the cell page. */
+ * generations, handing a turn off, running browser tests, and leaving the cell page. */
+import type { TestFileOptions, TestFileResult } from "./test-types.js";
+
 export type BuildOutcome = {
   ok: boolean;
   log: string;
@@ -33,6 +35,8 @@ export type CellCtx = {
   installGeneration(options?: { fromTool?: boolean }): Promise<InstallOutcome>;
   /** The calling turn has ended with `reload`; activate and resume the new host. */
   finishHandoff(): Promise<void>;
+  /** Bundle and execute one cell test file in the site's browser test iframe. */
+  runTestFile(entry: string, options: TestFileOptions): Promise<TestFileResult>;
   /** Leave the cell page and return to the site's cell list. */
   goHome(): void;
 };

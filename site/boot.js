@@ -339,6 +339,207 @@ function getBuilder() {
   return builder;
 }
 
+// ---------- browser tests ----------
+
+let testBuilder = null;
+let testFrameSeq = 0;
+
+function getTestBuilder() {
+  if (testBuilder !== null) return testBuilder;
+  const worker = new Worker("/test-worker.js", { type: "module" });
+  let next = 1;
+  const pending = new Map();
+  worker.onmessage = (event) => {
+    const message = event.data;
+    const waiter = pending.get(message.id);
+    if (!waiter) return;
+    pending.delete(message.id);
+    waiter.resolve(message);
+  };
+  worker.onerror = (event) => {
+    for (const waiter of pending.values()) {
+      waiter.resolve({ ok: false, log: `测试构建 Worker 错误：${event.message || "未知"}` });
+    }
+    pending.clear();
+  };
+  testBuilder = {
+    bundle(message) {
+      const id = next++;
+      return new Promise((resolve) => {
+        pending.set(id, { resolve });
+        worker.postMessage({ ...message, id });
+      });
+    }
+  };
+  return testBuilder;
+}
+
+function testErrorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function testAbortError() {
+  const error = new Error("测试已停止");
+  error.name = "AbortError";
+  return error;
+}
+
+async function testRuntimeUrl(state) {
+  if (state.testRuntimeUrl !== null) return state.testRuntimeUrl;
+  if (state.testRuntimePromise === null) {
+    state.testRuntimePromise = (async () => {
+      const response = await fetch("/test/react-dom-server.js");
+      if (!response.ok) throw new Error(`读取测试运行时失败：HTTP ${response.status}`);
+      const text = await response.text();
+      const url = URL.createObjectURL(new Blob([fillVendorTokens(text, state.vendorFiles)], { type: "text/javascript" }));
+      if (state.disposed) {
+        URL.revokeObjectURL(url);
+        throw new Error("细胞已关闭");
+      }
+      state.testRuntimeUrl = url;
+      return url;
+    })().finally(() => {
+      state.testRuntimePromise = null;
+    });
+  }
+  return state.testRuntimePromise;
+}
+
+function runInFrame(state, bundleUrl, options, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(testAbortError());
+      return;
+    }
+    const iframe = document.createElement("iframe");
+    const id = ++testFrameSeq;
+    let ready = false;
+    let settled = false;
+    let timer = null;
+
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("message", onMessage);
+      signal?.removeEventListener("abort", onAbort);
+      if (timer !== null) clearTimeout(timer);
+      state.testCleanups.delete(cancel);
+      try {
+        iframe.remove();
+      } catch {
+        // the document may already be gone
+      }
+    };
+    const finish = (error, value) => {
+      if (settled) return;
+      cleanup();
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const cancel = () => finish(testAbortError());
+    const onAbort = () => cancel();
+    const onMessage = (event) => {
+      if (event.origin !== location.origin) return;
+      if (event.source !== iframe.contentWindow) return;
+      const data = event.data;
+      if (data === null || typeof data !== "object") return;
+      if (data.type === "ready" && !ready) {
+        ready = true;
+        try {
+          iframe.contentWindow?.postMessage(
+            { type: "run", id, bundleUrl, options },
+            location.origin
+          );
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error(String(error)));
+        }
+        return;
+      }
+      if (data.type === "result" && data.id === id) {
+        if (data.ok === true) finish(undefined, data.result);
+        else finish(new Error(data.error === undefined ? "测试执行失败" : String(data.error)));
+      }
+    };
+
+    iframe.src = "/test/runner.html";
+    iframe.setAttribute("aria-hidden", "true");
+    iframe.tabIndex = -1;
+    iframe.style.cssText =
+      "position:fixed;left:-10000px;top:0;width:1024px;height:768px;border:0;opacity:0;pointer-events:none;";
+    window.addEventListener("message", onMessage);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    state.testCleanups.add(cancel);
+    timer = setTimeout(() => finish(new Error("测试 iframe 执行超时")), 120_000);
+    document.body.appendChild(iframe);
+  });
+}
+
+async function runTestFile(state, entry, options = {}) {
+  const started = performance.now();
+  const file = entry;
+  const signal = options.signal;
+  const empty = { file, total: 0, passed: 0, failed: 0, durationMs: 0, failures: [] };
+  if (signal?.aborted) throw testAbortError();
+  if (state.disposed) return { ...empty, loadError: "细胞已关闭" };
+
+  let built;
+  try {
+    const [vendorUrls, runtimeUrl] = await Promise.all([state.bareUrls(), testRuntimeUrl(state)]);
+    if (signal?.aborted) throw testAbortError();
+    built = await getTestBuilder().bundle({
+      cellId: state.cellId,
+      entry,
+      vendorUrls,
+      extraUrls: {
+        "react-dom/server": runtimeUrl,
+        "react-dom/server.browser": runtimeUrl
+      },
+      shimSource: String(options.shimSource ?? "")
+    });
+  } catch (error) {
+    if (signal?.aborted) throw testAbortError();
+    return { ...empty, loadError: `构建测试失败：${testErrorMessage(error)}` };
+  }
+  if (signal?.aborted) throw testAbortError();
+  if (!built || built.ok !== true) {
+    return { ...empty, loadError: `构建测试失败：\n${built?.log || "未知错误"}` };
+  }
+
+  const url = URL.createObjectURL(new Blob([built.js], { type: "text/javascript" }));
+  try {
+    const result = await runInFrame(
+      state,
+      url,
+      options.name === undefined ? {} : { name: options.name },
+      signal
+    );
+    const total = Math.max(0, Math.floor(Number(result?.total) || 0));
+    const passed = Math.max(0, Math.floor(Number(result?.passed) || 0));
+    const failed = Math.max(0, Math.floor(Number(result?.failed) || 0));
+    const failures = Array.isArray(result?.failures)
+      ? result.failures.map((failure) => ({
+          name: String(failure?.name ?? ""),
+          message: String(failure?.message ?? "")
+        }))
+      : [];
+    const out = {
+      file,
+      total,
+      passed,
+      failed,
+      durationMs: Math.max(0, Math.round(performance.now() - started)),
+      failures
+    };
+    if (total === 0) out.loadError = "测试文件没有注册任何用例";
+    return out;
+  } catch (error) {
+    if (signal?.aborted || error?.name === "AbortError") throw testAbortError();
+    return { ...empty, loadError: `加载测试失败：${testErrorMessage(error)}` };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 // ---------- cell mounting ----------
 
 let current = null;
@@ -396,6 +597,16 @@ function disposeCurrent() {
       }
     }
     if (old.pagePending !== null) URL.revokeObjectURL(old.pagePending.entryUrl);
+    for (const cancel of [...old.testCleanups]) {
+      try {
+        cancel();
+      } catch {
+        // the run is already gone
+      }
+    }
+    old.testCleanups.clear();
+    if (old.testRuntimeUrl !== null) URL.revokeObjectURL(old.testRuntimeUrl);
+    old.testRuntimeUrl = null;
     old.listeners.clear();
     old.pageUpdateListeners.clear();
   }
@@ -467,6 +678,7 @@ function hostContext(state) {
     buildSource: () => buildCellSource(state),
     installGeneration: (options) => installGeneration(state, options),
     finishHandoff: () => activatePendingHost(state),
+    runTestFile: (entry, options) => runTestFile(state, entry, options),
     goHome: () => goHome()
   };
 }
@@ -755,7 +967,11 @@ async function openCell(cellId) {
     activating: false,
     bareUrls: null,
     build: null,
-    cell: null
+    cell: null,
+    vendorFiles: null,
+    testRuntimeUrl: null,
+    testRuntimePromise: null,
+    testCleanups: new Set()
   };
   current = state;
   showLoading("正在读取闭包…");
@@ -768,6 +984,7 @@ async function openCell(cellId) {
     return;
   }
   if (current !== state) return;
+  state.vendorFiles = vendor.files;
   const name = await readName(cellId);
   if (current !== state) return;
   state.name = name;

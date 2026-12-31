@@ -3,19 +3,22 @@
  * placeholders and writes the result to `dist/site/sw.js`.
  *
  * The cache holds the static app shell and the on-demand runtime assets
- * (esbuild, TypeScript). Template and vendor files are owned by the OPFS
- * template cache and are never intercepted here: a template update must be
- * able to replace them without fighting a stale HTTP cache entry.
+ * (esbuild, TypeScript, browser test runtime). Template and vendor files are
+ * owned by the OPFS template cache and are never intercepted here: a template
+ * update must be able to replace them without fighting a stale HTTP cache
+ * entry.
  */
 const VERSION = "__SOFTLET_VERSION__";
 const SHELL = __SOFTLET_SHELL__;
 
 const CACHE_PREFIX = "softlet-shell-";
 const CACHE = `${CACHE_PREFIX}${VERSION}`;
-const RUNTIME_PREFIXES = ["/esbuild/", "/ts/"];
+const RUNTIME_PREFIXES = ["/esbuild/", "/ts/", "/test/"];
 const BYPASS_PREFIXES = ["/template/", "/vendor/"];
 const BYPASS_PATHS = new Set(["/template-manifest.json", "/sw.js"]);
 const SHELL_PATHS = new Set(SHELL);
+// The test runner is the one non-root document the site loads as an iframe.
+const FRAME_PATHS = new Set(["/test/runner.html"]);
 
 function bypassesCache(pathname) {
   if (BYPASS_PATHS.has(pathname)) return true;
@@ -84,7 +87,7 @@ self.addEventListener("fetch", (event) => {
   if (bypassesCache(url.pathname)) return;
 
   if (request.mode === "navigate") {
-    if (url.pathname !== "/" && url.pathname !== "/index.html") return;
+    if (url.pathname !== "/" && url.pathname !== "/index.html" && !FRAME_PATHS.has(url.pathname)) return;
     event.respondWith(cacheFirst(event));
     return;
   }

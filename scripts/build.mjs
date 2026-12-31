@@ -4,6 +4,8 @@
  *  - `template/**` copied, plus a generated `deps.json` seed;
  *  - `vendor/*.js` prebundled React & friends with `__VENDOR:` placeholders for
  *    cross-vendor imports;
+ *  - `test/react-dom-server.js` is the browser build used only by the cell test
+ *    runtime, never copied into a cell;
  *  - `template-manifest.json` lists every file copied into a new cell with a
  *    stable content version and per-file SHA-256 (the boot layer's template
  *    cache checks the version and verifies downloads);
@@ -57,6 +59,33 @@ const vendorEntries = {
   "remark-gfm.js": `export { default } from "remark-gfm";\n`
 };
 
+async function bundleVendorContents(contents) {
+  const result = await esbuild.build({
+    stdin: { contents, resolveDir: root, loader: "js" },
+    bundle: true,
+    format: "esm",
+    write: false,
+    minify: true,
+    platform: "browser",
+    target: "es2022",
+    plugins: [vendorExternals],
+    logLevel: "silent"
+  });
+  let text = result.outputFiles[0].text;
+  // CJS packages (react-dom) call require() for their React dependency. The
+  // banner gives the bundle an ESM import plus a `require` the esbuild
+  // helper will pick up; the `__VENDOR:` tokens become blob URLs at load.
+  const tokens = [...new Set([...text.matchAll(/__VENDOR:[a-z\-/]+/g)].map((match) => match[0]))];
+  if (tokens.length > 0) {
+    const imports = tokens.map((token, index) => `import * as __dep${index} from ${JSON.stringify(token)};`).join("\n");
+    const cases = tokens
+      .map((token, index) => `if (id === ${JSON.stringify(token)}) return __dep${index};`)
+      .join(" ");
+    text = `${imports}\nfunction require(id) { ${cases} throw new Error("unsupported require: " + id); }\n${text}`;
+  }
+  return text;
+}
+
 async function main() {
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
@@ -78,31 +107,16 @@ async function main() {
   // 3. vendor bundles
   await mkdir(join(out, "vendor"), { recursive: true });
   for (const [name, contents] of Object.entries(vendorEntries)) {
-    const result = await esbuild.build({
-      stdin: { contents, resolveDir: root, loader: "js" },
-      bundle: true,
-      format: "esm",
-      write: false,
-      minify: true,
-      platform: "browser",
-      target: "es2022",
-      plugins: [vendorExternals],
-      logLevel: "silent"
-    });
-    let text = result.outputFiles[0].text;
-    // CJS packages (react-dom) call require() for their React dependency. The
-    // banner gives the bundle an ESM import plus a `require` the esbuild
-    // helper will pick up; the `__VENDOR:` tokens become blob URLs at load.
-    const tokens = [...new Set([...text.matchAll(/__VENDOR:[a-z\-/]+/g)].map((match) => match[0]))];
-    if (tokens.length > 0) {
-      const imports = tokens.map((token, index) => `import * as __dep${index} from ${JSON.stringify(token)};`).join("\n");
-      const cases = tokens
-        .map((token, index) => `if (id === ${JSON.stringify(token)}) return __dep${index};`)
-        .join(" ");
-      text = `${imports}\nfunction require(id) { ${cases} throw new Error("unsupported require: " + id); }\n${text}`;
-    }
-    await writeFile(join(out, "vendor", name), text);
+    await writeFile(join(out, "vendor", name), await bundleVendorContents(contents));
   }
+
+  // The tests' react-dom/server is built only for the browser test runtime;
+  // it is not part of the cell closure and cells do not pay for it.
+  const testRuntime = await bundleVendorContents(
+    'export { renderToStaticMarkup, renderToString, renderToReadableStream } from "react-dom/server";\n'
+  );
+  await mkdir(join(out, "test"), { recursive: true });
+  await writeFile(join(out, "test", "react-dom-server.js"), testRuntime);
 
   // The template cache seeds a new cell from this manifest: one version over
   // every copied file, and a hash per file so a partial or corrupted download
@@ -221,7 +235,7 @@ async function main() {
     sizes.push(`${file} ${info.length}`);
   }
   console.log(`built dist/site (${sizes.length} files)`);
-  for (const line of sizes.filter((entry) => /^(vendor|esbuild)\//.test(entry) || entry.endsWith(".json"))) {
+  for (const line of sizes.filter((entry) => /^(vendor|esbuild|test)\//.test(entry) || entry.endsWith(".json"))) {
     console.log(`  ${line}`);
   }
 }

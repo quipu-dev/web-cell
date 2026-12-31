@@ -14,7 +14,7 @@ web-cell 把 [Softlet](https://github.com/quipu-dev/softlet) 的 cell 模型带�
 
 - **边用边长**：cell 的页面不是预先写好的应用。`src/stage/App.tsx` 默认是空的，agent 在对话里根据需求写 React/TypeScript；`apply` 后宿主与工具立即换新，页面则在读者点「更新」后就地换新。
 - **对话、会话与停止**：流式回复、运行中插话、停止整个回合，或在单个 `js` 工具运行时只停止那次调用。会话是记忆，不是源码；切换会话不会改变页面。
-- **依赖与类型**：`deps` 从 npm registry 安装包并在浏览器里打包进 `vendor/deps/`；`verify` 在 Worker 里用 TypeScript 检查 `src/`。
+- **依赖、类型与测试**：`deps` 从 npm registry 安装包并在浏览器里打包进 `vendor/deps/`；`verify` 在 Worker 里用 TypeScript 检查 `src/`；`test` 在当前 cell 的浏览器 iframe 里运行 `src/**/*.test.ts(x)`，把失败用例返回给 agent。测试不设页面按钮，也不依赖 Node。
 - **不离开浏览器**：没有服务器进程，不需要把代码上传到构建服务。没有 Node 运行时、系统 shell 或服务器端文件系统；执行环境是页面和 Web Worker。
 - **完整备份**：细胞菜单把整个 cell 目录打成 zip；导入会生成新的 cell id，并带上源码、记忆、依赖、配置和二进制附件。
 - **离线模板**：模板按版本缓存在 OPFS，新建 cell 从本地快照复制；站点自动检查更新，由你在设置页确认后下载。
@@ -52,7 +52,7 @@ system/template/        站点缓存的新建 cell 模板快照
 1. **站点启动层**（`site/`）是静态站点：细胞、文件、设置页面，模板缓存、构建 Worker、加载面与失败面。它不导入任何 cell 代码。
 2. **新建 cell**：从模板快照复制到 OPFS 的 `cells/<id>/`，改写 `agent.json`；模板不完整时先下载到 `system/template/`。
 3. **打开 cell**：读取 cell 自己的 vendor，在 Worker 里用 esbuild-wasm 分别构建宿主入口 `src/host/main.ts` 与页面入口 `src/ui/main.tsx`。站点把宿主与页面作为两代分别装入：宿主不碰 DOM，页面拿到站点运行时的稳定 cell 接口；正文、浮球、面板和返回主页按钮都由页面源码渲染。
-4. **对话**：agent 通过 `js` / `read_image` / `apply` / `deps` / `verify` 工作。文件操作全部在 `js` 里用 OPFS 原生 API 完成，Worker 不注入 helper；`read_image` 只按路径把图片读进上下文；`js` 在 Web Worker 里执行；`verify` 跑 `tsc --noEmit`；`deps` 安装 npm 包。
+4. **对话**：agent 通过 `js` / `read_image` / `apply` / `deps` / `verify` / `test` 工作。文件操作全部在 `js` 里用 OPFS 原生 API 完成，Worker 不注入 helper；`read_image` 只按路径把图片读进上下文；`js` 在 Web Worker 里执行；`verify` 跑 `tsc --noEmit`；`test` 在隐藏同源 iframe 里跑浏览器测试；`deps` 安装 npm 包。
 5. **采纳**：源文件写入立即落到 OPFS。`apply` 检查模块导入边界、构建宿主与页面、比较产物摘要、写一代快照。宿主立即热替换：调用 `apply` 的回合在当前工具步骤结束后交给新宿主继续，下一次模型请求使用新工具与更新后的上下文；页面构建只标记待更新，读者在面板顶部点「更新」后就地换新（可在设置里改为回合结束后自动）。构建失败时旧代码继续服务。
 
 站点与 cell 之间只有少量契约：站点提供文件/存储、构建能力、稳定的 `cell` 调用面、`goHome()` 和启动界面；cell 的可见界面归 cell 自己。页面源码不运行时导入宿主，宿主不导入页面，两端只用 `src/contract.ts` 的类型互认。站点 CSS 不匹配 cell 节点，cell 自带元素基线（`src/ui/base.css`）。站点不导入 cell 代码，也不提供升级通道：模板更新只影响之后新建的 cell，已有 cell 是冻结副本。
@@ -93,7 +93,7 @@ pnpm verify     # build + check + test + test:e2e
 pnpm deploy     # 构建并用 wrangler 部署到 Cloudflare Pages
 ```
 
-`pnpm test` 覆盖源码旁的单测、`tests/unit/` 的站点纯函数和 `tests/integration/` 的跨层一致性。`pnpm test:e2e` 覆盖真实浏览器的创建/构建/换代/页面更新/工具/依赖/类型检查/崩溃恢复/zip/移动端；每层放什么见 [tests/README.md](tests/README.md)。改动 `site/` 或 `template/` 后，提交前跑 `pnpm verify`。
+`pnpm test` 覆盖可在 Node 跑的细胞测试、`tests/unit/` 的站点纯函数和 `tests/integration/` 的仓库级边界检查。`pnpm test:e2e` 覆盖真实浏览器的创建/构建/换代/页面更新/工具/依赖/类型检查/崩溃恢复/zip/移动端，以及用 `test` 工具运行模板全部测试的契约场景；每层放什么见 [tests/README.md](tests/README.md)。改动 `site/` 或 `template/` 后，提交前跑 `pnpm verify`。
 
 仓库自带 Cloudflare Pages 配置（`wrangler.toml`）。部署到自己的项目时，先把其中的 `name` 改成自己的 Pages 项目名；首次部署先建一次项目（`pnpm exec wrangler pages project create <name> --production-branch main`），再配置 Wrangler 的登录或 API token。预览部署是不同的 origin，读不到生产域名的 OPFS 数据。
 
@@ -101,7 +101,7 @@ pnpm deploy     # 构建并用 wrangler 部署到 Cloudflare Pages
 
 | 路径 | 作用 |
 |---|---|
-| `site/` | 启动层：细胞、文件、设置页面，模板缓存、OPFS 适配、路由、esbuild-wasm Worker、依赖打包 Worker、类型检查 Worker、cell 运行时代理与宿主/页面换代 |
+| `site/` | 启动层：细胞、文件、设置页面，模板缓存、OPFS 适配、路由、esbuild-wasm 构建与测试打包 Worker、依赖打包 Worker、类型检查 Worker、隐藏测试 iframe、cell 运行时代理与宿主/页面换代 |
 | `template/` | 种子 cell：`src/host`（存储、会话、模型、工具、apply；入口 `main.ts`）、`src/ui`（页面胶水、元素基线、tokens；入口 `main.tsx`）、`src/shell`（对话面板外壳）、`src/stage`（正文，默认空）、`src/contract.ts`（稳定调用面类型） |
 | `scripts/build.mjs` | 产出 `dist/site/`：拷贝站点与模板、生成带版本和逐文件 SHA-256 的模板清单、预打包 React 等 vendor、拷贝 esbuild-wasm |
 | `tests/support/` | 浏览器场景 harness：CDP、Chrome 启动、静态站点/stub 模型/registry 服务器、隔离环境 |

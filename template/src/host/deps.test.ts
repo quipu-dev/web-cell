@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   chunkPathOf,
@@ -53,6 +51,25 @@ function tar(entries: Array<{ name: string; content: Uint8Array; type?: string }
 }
 
 const encoder = new TextEncoder();
+
+async function digest(algorithm: "SHA-1" | "SHA-512", data: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest(algorithm, data));
+}
+
+function base64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function hex(bytes: Uint8Array): string {
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function gzip(bytes: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
 
 describe("semver subset", () => {
   it("matches caret, tilde, exact and comparison ranges", () => {
@@ -128,13 +145,13 @@ describe("integrity", () => {
   const data = encoder.encode("tarball-bytes");
 
   it("accepts a matching sha512 integrity and rejects a wrong one", async () => {
-    const good = `sha512-${createHash("sha512").update(data).digest("base64")}`;
+    const good = `sha512-${base64(await digest("SHA-512", data))}`;
     expect(await verifyIntegrity(data, good)).toBe(true);
-    expect(await verifyIntegrity(data, `sha512-${createHash("sha512").update("other").digest("base64")}`)).toBe(false);
+    expect(await verifyIntegrity(data, `sha512-${base64(await digest("SHA-512", encoder.encode("other")))}`)).toBe(false);
   });
 
   it("falls back to the legacy hex shasum", async () => {
-    const shasum = createHash("sha1").update(data).digest("hex");
+    const shasum = hex(await digest("SHA-1", data));
     expect(await verifyIntegrity(data, undefined, shasum)).toBe(true);
     expect(await verifyIntegrity(data, undefined, "0".repeat(40))).toBe(false);
     expect(await verifyIntegrity(data, undefined, undefined)).toBe(false);
@@ -148,7 +165,7 @@ describe("tarball extraction", () => {
       { name: "package/index.js", content: encoder.encode("module.exports = 1;\n") },
       { name: "package/lib/", content: new Uint8Array(0), type: "5" }
     ]);
-    const files = untar(await gunzip(gzipSync(archive)));
+    const files = untar(await gunzip(await gzip(archive)));
     expect([...files.keys()].sort()).toEqual(["index.js", "package.json"]);
     expect(new TextDecoder().decode(files.get("index.js"))).toBe("module.exports = 1;\n");
   });

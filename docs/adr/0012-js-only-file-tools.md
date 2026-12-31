@@ -1,6 +1,6 @@
 # 工具面只留 js：文件操作走 OPFS 原生 API，不注入 helper
 
-- 状态：已接受（工具面新增 `read_image` 例外，见 [0013](0013-read-image-tool.md)）
+- 状态：已接受（工具面新增 `read_image` 例外见 [0013](0013-read-image-tool.md)，新增 `test` 例外见 [0017](0017-browser-cell-tests.md)）
 - 日期：2026-12-29
 
 ## 背景
@@ -12,7 +12,7 @@
 
 ## 决定
 
-1. 工具面是 `js` / `apply` / `deps` / `verify`；去掉 `read` / `write` / `edit` / `list`。
+1. 工具面是 `js` / `apply` / `deps` / `verify`；去掉 `read` / `write` / `edit` / `list`。后续 `read_image`（0013）与 `test`（0017）作为独立能力加入。
 2. `js` 的 Worker 不注入任何 helper，片段直接用浏览器原生 OPFS API：
    `navigator.storage.getDirectory()` 是根，本细胞在 `cells/<id>/`，机器配置在 `config/`。
    删除用 `removeEntry(name, { recursive: true })`；移动/重命名在 `FileSystemHandle.move`
