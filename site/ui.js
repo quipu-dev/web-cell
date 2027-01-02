@@ -423,14 +423,15 @@ export function closeMenus(root, except = null) {
 }
 
 export function bindMenus(root, signal) {
-  root.addEventListener(
-    "click",
-    (event) => {
-      const menu = event.target.closest("details.menu");
-      closeMenus(root, menu);
-    },
-    { signal }
-  );
+  const closeOutside = (event) => {
+    const target = event.target;
+    const menu = target instanceof Element ? target.closest("details.menu") : null;
+    closeMenus(root, menu);
+  };
+  // Touch taps outside the page content (the site bar, for example) never
+  // reach a click listener scoped to the page, so watch the whole document.
+  document.addEventListener("pointerdown", closeOutside, { capture: true, signal });
+  document.addEventListener("click", closeOutside, { signal });
   root.addEventListener(
     "keydown",
     (event) => {

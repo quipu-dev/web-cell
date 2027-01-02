@@ -76,6 +76,25 @@ it('keeps the site pages inside a narrow viewport', async () => {
   assert(mobileCells.overflowX === false, "the cells page has no horizontal overflow on a narrow screen");
   assert(mobileCells.active === "cells", "the cells page stays in the mobile shell");
 
+  const menuOpen = () => cdp.evaluate(`document.querySelector("#cell-list .cell-row details.menu").open`);
+  const openCellMenu = () =>
+    cdp.evaluate(`(() => {
+      const menu = document.querySelector("#cell-list .cell-row details.menu");
+      if (!menu.open) menu.querySelector("summary").click();
+      return menu.open;
+    })()`);
+  const tap = async (x, y) => {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  };
+  assert(await openCellMenu(), "the cell menu opens on mobile");
+  await tap(4, 4);
+  assert((await menuOpen()) === false, "tapping the site chrome closes the cell menu");
+  assert(await openCellMenu(), "the cell menu reopens on mobile");
+  await tap(2, 220);
+  assert((await menuOpen()) === false, "tapping empty page space closes the cell menu");
+
   await cdp.evaluate(`location.hash = "#/files/cells/${cellId}"`);
   await waitFor(
     cdp,
