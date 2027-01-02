@@ -526,13 +526,6 @@ body {
   text-underline-offset: 3px;
 }
 
-.cell-id {
-  min-width: 0;
-  color: var(--faint);
-  font: 11px/1.4 ui-monospace, monospace;
-  overflow-wrap: anywhere;
-}
-
 .empty,
 .empty-state {
   margin: 0;

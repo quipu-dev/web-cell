@@ -27,6 +27,33 @@ export function fileHash(path) {
     .join("/")}`;
 }
 
+/** Put text on the host clipboard; false when the browser declines or lacks a way to copy. */
+export async function writeClipboard(text) {
+  if (navigator.clipboard?.writeText !== undefined) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof document.execCommand !== "function") return false;
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.setAttribute("readonly", "");
+  field.style.position = "fixed";
+  field.style.left = "-9999px";
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+  }
+}
+
 function makeDialog(
   owner,
   { title, message, withInput = false, twoButtons = false, inputLabel = "", inputValue = "", hint = "" }

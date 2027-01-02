@@ -1,5 +1,7 @@
 import * as opfs from "../opfs.js";
-import { alertDialog, bindMenus, confirmDialog, escapeHtml, fileHash } from "../ui.js";
+import { alertDialog, bindMenus, confirmDialog, escapeHtml, fileHash, writeClipboard } from "../ui.js";
+
+const COPY_LABEL = { idle: "复制 ID", copied: "已复制", failed: "复制失败" };
 
 export function renderCellsPage(page, _route, actions, { signal }) {
   page.innerHTML = `
@@ -135,12 +137,12 @@ export function renderCellsPage(page, _route, actions, { signal }) {
               <li class="cell-row${cell.id === highlightId ? " is-new" : ""}" data-cell-id="${escapeHtml(cell.id)}">
                 <a class="cell-open" href="#/cell/${encodeURIComponent(cell.id)}">
                   <span class="cell-name">${escapeHtml(cell.name)}</span>
-                  <span class="cell-id">${escapeHtml(cell.id)}</span>
                 </a>
                 <details class="menu">
                   <summary class="menu-trigger" aria-label="细胞操作">⋯</summary>
                   <div class="menu-panel">
                     <a class="menu-item" href="${fileHash(`cells/${cell.id}`)}">文件</a>
+                    <button class="menu-item" type="button" data-act="copy-id">${COPY_LABEL.idle}</button>
                     <button class="menu-item" type="button" data-act="export">导出备份</button>
                     <hr class="menu-rule">
                     <button class="menu-item danger" type="button" data-act="delete">删除</button>
@@ -288,6 +290,14 @@ export function renderCellsPage(page, _route, actions, { signal }) {
       const cell = cellsById.get(id);
       if (cell === undefined) return;
       const action = button.dataset.act;
+      if (action === "copy-id") {
+        const menu = button.closest("details");
+        const copied = await writeClipboard(cell.id);
+        if (signal.aborted || !page.isConnected || menu?.open !== true) return;
+        button.textContent = copied ? COPY_LABEL.copied : COPY_LABEL.failed;
+        button.dataset.state = copied ? "copied" : "failed";
+        return;
+      }
       closeMenu(button);
       if (action === "export") {
         try {
@@ -319,6 +329,19 @@ export function renderCellsPage(page, _route, actions, { signal }) {
       }
     },
     { signal }
+  );
+
+  listEl.addEventListener(
+    "toggle",
+    (event) => {
+      const menu = event.target;
+      if (!(menu instanceof HTMLDetailsElement) || !menu.matches("details.menu") || menu.open) return;
+      const copy = menu.querySelector('[data-act="copy-id"]');
+      if (copy === null) return;
+      copy.textContent = COPY_LABEL.idle;
+      delete copy.dataset.state;
+    },
+    { capture: true, signal }
   );
 
   async function refreshTemplateNotice() {

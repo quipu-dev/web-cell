@@ -36,6 +36,9 @@ it('exposes cells, files and settings as separate destinations', async () => {
     return JSON.stringify({
       href: row?.querySelector(".cell-open")?.getAttribute("href") ?? "",
       filesHref: row?.querySelector(".menu-item")?.getAttribute("href") ?? "",
+      copyLabel: row?.querySelector('[data-act="copy-id"]')?.textContent ?? "",
+      showsDirectId:
+        !!row?.querySelector(".cell-id") || row?.querySelector(".cell-open")?.textContent.includes(${JSON.stringify(cellId)}) === true,
       hasInlineFileEditor: !!document.querySelector("#files-page") || !!document.getElementById("file-list"),
       hasMachineSection: !!document.querySelector("#machine-section") || !!document.querySelector("#storage-line"),
       active: document.querySelector("#site-nav a[aria-current='page']")?.dataset.page ?? ""
@@ -44,8 +47,32 @@ it('exposes cells, files and settings as separate destinations', async () => {
   const firstCellState = JSON.parse(firstCell);
   assert(firstCellState.href === `#/cell/${cellId}`, "a cell name opens the cell route");
   assert(firstCellState.filesHref === `#/files/cells/${cellId}`, "the cell menu links to its scoped file path");
+  assert(firstCellState.copyLabel === "复制 ID", "the cell menu offers to copy its ID");
+  assert(!firstCellState.showsDirectId, "the cell ID is not displayed directly in the row");
   assert(!firstCellState.hasInlineFileEditor && !firstCellState.hasMachineSection, "cells page does not inline files or machine state");
   assert(firstCellState.active === "cells", "the cells navigation item is current");
+
+  const copyState = JSON.parse(
+    await cdp.evaluate(`(async () => {
+      const row = document.querySelector("#cell-list .cell-row");
+      const menu = row.querySelector("details.menu");
+      menu.querySelector("summary").click();
+      const button = row.querySelector('[data-act="copy-id"]');
+      let copied = null;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: async (text) => { copied = text; } }
+      });
+      button.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const result = { copied, label: button.textContent, open: menu.open };
+      menu.open = false;
+      return JSON.stringify(result);
+    })()`)
+  );
+  assert(copyState.copied === cellId, "the cell menu copies the cell ID");
+  assert(copyState.label === "已复制", "the copy item reports success in place");
+  assert(copyState.open === true, "the menu stays open to show the copy outcome");
 
   await cdp.evaluate(`document.getElementById("new-cell").click()`);
   await waitFor(cdp, "new-cell dialog opened", `document.getElementById("new-cell-dialog").open === true`);
