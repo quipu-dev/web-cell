@@ -3,8 +3,7 @@
  * (`session-worker.js`); this side only carries RPC messages and keeps the old
  * Vfs-backed `SessionStore` as the fallback when the worker cannot start.
  */
-import type { SessionSummary } from "../shell/index.js";
-import { SessionStore, type SessionRecord } from "./session.js";
+import { SessionStore, type SessionRecord, type SessionSummary } from "./session.js";
 import type { Vfs } from "./vfs.js";
 
 /** The part of the Worker surface this client uses, injectable for tests. */
@@ -229,6 +228,10 @@ export class SessionClient {
 
   list(): Promise<SessionSummary[]> {
     return this.#call("list", []);
+  }
+
+  inspect(id: string): Promise<SessionSummary> {
+    return this.#call("inspect", [id]);
   }
 
   read(id: string): Promise<SessionRecord[]> {

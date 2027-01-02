@@ -14,6 +14,7 @@ web-cell 把 [Softlet](https://github.com/quipu-dev/softlet) 的 cell 模型带�
 
 - **边用边长**：cell 的页面不是预先写好的应用。`src/stage/App.tsx` 默认是空的，agent 在对话里根据需求写 React/TypeScript；`apply` 后宿主与工具立即换新，页面则在读者点「更新」后就地换新。
 - **对话、会话与停止**：流式回复、运行中插话、停止整个回合，或在单个 `js` 工具运行时只停止那次调用。会话是记忆，不是源码；切换会话不会改变页面。
+- **会话的边界**：会话日志带 format 词表身份；读不了的会话在列表里可见但不打开，已知 format 里含词表外记录的会话只读；系统提示词按会话冻结；插话、工具结果与未完成草稿统一从日志投影给模型；自动续跑每回合最多 2 次。历史按回合边界增量返回。
 - **依赖、类型与测试**：`deps` 从 npm registry 安装包并在浏览器里打包进 `vendor/deps/`；`verify` 在 Worker 里用 TypeScript 检查 `src/`；`test` 在当前 cell 的浏览器 iframe 里运行 `src/**/*.test.ts(x)`，把失败用例返回给 agent。测试不设页面按钮，也不依赖 Node。
 - **不离开浏览器**：没有服务器进程，不需要把代码上传到构建服务。没有 Node 运行时、系统 shell 或服务器端文件系统；执行环境是页面和 Web Worker。
 - **完整备份**：细胞菜单把整个 cell 目录打成 zip；导入会生成新的 cell id，并带上源码、记忆、依赖、配置和二进制附件。

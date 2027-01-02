@@ -159,7 +159,7 @@ it('admits pasted images and read_image into context and history', async () => {
     `!!document.querySelector(".msg-images img") && document.querySelector(".msg-images img").getAttribute("src").startsWith("data:image/png;base64,")`
   );
   const historyImage = await cdp.evaluate(`(async () => {
-    const items = await window.__webCell.cell.history();
+    const items = (await window.__webCell.cell.history()).items;
     const user = [...items].reverse().find((item) => item.kind === "user" && Array.isArray(item.images));
     return !!user && user.images[0].url.startsWith("data:image/png;base64,");
   })()`);
@@ -234,7 +234,7 @@ it('admits pasted images and read_image into context and history', async () => {
     "tool/result and message/tool keep the image reference and source path"
   );
   const readImageHistory = await cdp.evaluate(`(async () => {
-    const items = await window.__webCell.cell.history();
+    const items = (await window.__webCell.cell.history()).items;
     const row = [...items].reverse().find(
       (item) => item.kind === "tool" && item.phase === "result" && item.name === "read_image"
     );
@@ -247,7 +247,7 @@ it('admits pasted images and read_image into context and history', async () => {
   const beforeTextOnlyRecords = await cdp.evaluate(`(async () => (await window.__webCell.cell.records()).length)()`);
   await cdp.evaluate(`(async () => {
     const cell = window.__webCell.cell;
-    const items = await cell.history();
+    const items = (await cell.history()).items;
     const user = [...items].reverse().find((item) => item.kind === "user" && Array.isArray(item.images));
     await cell.send("只看字", [{ id: user.images[0].id }]);
     return true;

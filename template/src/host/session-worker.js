@@ -9,12 +9,85 @@
  * cell's OPFS tree and starts it as a Blob module Worker. Classes and helpers
  * are exported so Node tests can drive the same code with an in-memory
  * filesystem (the browser registration at the bottom stays guarded).
+ *
+ * The header's `format` names the record vocabulary of a log. A build knows a
+ * set of formats (see `SESSION_FORMATS`); a format it does not know is refused,
+ * and a log that already holds a record type outside its own vocabulary is
+ * readable but never appended to. The last few parsed sessions are cached by
+ * file size and mtime, because the host reads the current session on every
+ * request and projection.
  */
 
 export const SESSION_FORMAT = "01M9G0FKZQBHMSQ8QB0W9TFJ1C";
+
+/** The record types the current format allows. */
+export const SESSION_FORMAT_RECORDS = [
+  "session/prompt",
+  "session/title",
+  "message/user",
+  "message/assistant",
+  "message/tool",
+  "message/notice",
+  "message/context",
+  "turn/start",
+  "turn/user",
+  "turn/assistant",
+  "turn/end",
+  "turn/resume",
+  "turn/interrupt",
+  "turn/request",
+  "turn/abandon",
+  "tool/call",
+  "tool/result",
+  "assistant/partial",
+  "reasoning/dropped",
+  "usage",
+  "transaction/reject"
+];
+
+/** Known format id → the record types that format allows. */
+export const SESSION_FORMATS = {
+  [SESSION_FORMAT]: SESSION_FORMAT_RECORDS
+};
+
+export function isKnownFormat(format, formats = SESSION_FORMATS) {
+  return typeof format === "string" && Object.hasOwn(formats, format);
+}
+
+export function sessionVocabulary(format, formats = SESSION_FORMATS) {
+  if (!isKnownFormat(format, formats)) return undefined;
+  return new Set(formats[format] ?? []);
+}
+
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const TAIL_WINDOW = 64 * 1024;
 const APPEND_ATTEMPTS = 10;
+const HEADER_WINDOW = 64 * 1024;
+const CACHE_LIMIT = 8;
+
+export class SessionFormatMismatch extends Error {
+  constructor(sessionId, found, expected = SESSION_FORMAT, known = Object.keys(SESSION_FORMATS)) {
+    super(`session ${sessionId}: format "${found}" is not one of this build's formats (${known.join(", ")})`);
+    this.name = "SessionFormatMismatch";
+  }
+}
+
+export class SessionVocabularyError extends Error {
+  constructor(sessionId, format, types, reason = "type") {
+    super(
+      reason === "type"
+        ? `session ${sessionId}: record type "${types[0] ?? ""}" is not in format "${format}"'s vocabulary`
+        : `session ${sessionId}: format "${format}" does not allow record type(s) ${types.map((type) => `"${type}"`).join(", ")} already in the log`
+    );
+    this.name = "SessionVocabularyError";
+  }
+}
+
+export class SessionHeaderError extends Error {
+  constructor(sessionId) {
+    super(`session header unreadable: ${sessionId}`);
+    this.name = "SessionHeaderError";
+  }
+}
 
 export function isSessionId(id) {
   return typeof id === "string" && SESSION_ID.test(id) && id !== "." && id !== "..";
@@ -29,7 +102,7 @@ function newSessionId() {
   return `s-${stamp}-${hex}`;
 }
 
-/** Explicit title wins; otherwise "新会话". Mirrors the host's old SessionStore. */
+/** Explicit title wins; otherwise "新会话". Mirrors the host's SessionStore. */
 export function titleOf(records) {
   for (let i = records.length - 1; i >= 0; i -= 1) {
     const record = records[i];
@@ -82,8 +155,71 @@ export function parseSessionRecords(raw) {
   return records;
 }
 
+/**
+ * Read a log's first line: a header, a readable header of an unknown format,
+ * or nothing usable. A missing `format` on a `version: 1` header is adopted
+ * once as the first format; any other missing format is refused, not guessed.
+ */
+export function parseSessionHeader(raw) {
+  const first = String(raw).split("\n")[0] ?? "";
+  let parsed;
+  try {
+    parsed = JSON.parse(first);
+  } catch {
+    return { kind: "unreadable" };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { kind: "unreadable" };
+  if (parsed.type !== "session" || typeof parsed.id !== "string" || typeof parsed.createdAt !== "number") {
+    return { kind: "unreadable" };
+  }
+  const createdAt = parsed.createdAt;
+  const format =
+    typeof parsed.format === "string" && parsed.format !== ""
+      ? parsed.format
+      : parsed.version === 1
+        ? SESSION_FORMAT
+        : undefined;
+  if (format === undefined) {
+    return { kind: "format", found: parsed.version === undefined ? "unknown" : String(parsed.version), createdAt };
+  }
+  if (!isKnownFormat(format)) return { kind: "format", found: format, createdAt };
+  return {
+    kind: "ok",
+    header: {
+      type: "session",
+      format,
+      id: parsed.id,
+      instanceId: typeof parsed.instanceId === "string" ? parsed.instanceId : "",
+      createdAt
+    }
+  };
+}
+
+function violationsOf(records, format) {
+  const vocabulary = sessionVocabulary(format);
+  if (vocabulary === undefined) return [];
+  return records
+    .filter((record) => !vocabulary.has(record.type))
+    .map((record) => ({ seq: record.seq, type: record.type }));
+}
+
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Another worker's open sync access handle can make a read fail briefly. */
+function isTransientRead(error) {
+  if (error === null || typeof error !== "object") return false;
+  const name = String(error.name ?? "");
+  if (
+    name === "NotReadableError" ||
+    name === "InvalidStateError" ||
+    name === "NoModificationAllowedError" ||
+    name === "BusyError"
+  ) {
+    return true;
+  }
+  return /could not be read|busy/i.test(String(error.message ?? ""));
 }
 
 function partsOf(path) {
@@ -131,8 +267,9 @@ export class OpfsSessionFs {
         lastModified: file.lastModified,
         slice: (start, end) => file.slice(start, end).text()
       };
-    } catch {
-      return undefined;
+    } catch (error) {
+      if (error && (error.name === "NotFoundError" || error.name === "TypeMismatchError")) return undefined;
+      throw error;
     }
   }
 
@@ -215,6 +352,7 @@ export class WorkerSessionStore {
   #cellId;
   #fs;
   #chains = new Map();
+  #cache = new Map();
 
   constructor(cellId, fileSystem) {
     this.#cellId = cellId;
@@ -234,10 +372,6 @@ export class WorkerSessionStore {
     return `${this.#base()}/${id}`;
   }
 
-  #file(id) {
-    return `${this.#dir(id)}/session.jsonl`;
-  }
-
   #enqueue(id, task) {
     const previous = this.#chains.get(id) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(task);
@@ -249,31 +383,192 @@ export class WorkerSessionStore {
     return run;
   }
 
+  #remember(id, loaded) {
+    this.#cache.delete(id);
+    this.#cache.set(id, loaded);
+    while (this.#cache.size > CACHE_LIMIT) {
+      const oldest = this.#cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.#cache.delete(oldest);
+    }
+  }
+
+  #fresh(id, located) {
+    const cached = this.#cache.get(id);
+    if (cached === undefined) return undefined;
+    if (cached.path !== located.path) return undefined;
+    if (cached.size !== located.snap.size) return undefined;
+    if (cached.lastModified !== located.snap.lastModified) return undefined;
+    this.#cache.delete(id);
+    this.#cache.set(id, cached);
+    return cached;
+  }
+
+  async #retry(task) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await task();
+      } catch (error) {
+        if (!isTransientRead(error) || attempt >= 10) throw error;
+        await delay(Math.min(40, 5 * (attempt + 1)));
+      }
+    }
+  }
+
+  async #snap(path) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.#fs.snapshot(path);
+      } catch (error) {
+        if (!isTransientRead(error) || attempt >= 5) throw error;
+        await delay(Math.min(40, 5 * (attempt + 1)));
+      }
+    }
+  }
+
+  async #slice(snap, start, end) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await snap.slice(start, end);
+      } catch (error) {
+        if (!isTransientRead(error) || attempt >= 5) throw error;
+        await delay(Math.min(40, 5 * (attempt + 1)));
+      }
+    }
+  }
+
+  /** The existing log for a session: the plain name, else the pre-format-name. */
+  async #locate(id) {
+    const dir = this.#dir(id);
+    const canonical = `${dir}/session.jsonl`;
+    let snap = await this.#snap(canonical);
+    if (snap !== undefined) return { path: canonical, snap };
+    const legacy = `${dir}/session.v1.jsonl`;
+    snap = await this.#snap(legacy);
+    if (snap !== undefined) return { path: legacy, snap };
+    return { path: canonical, snap: undefined };
+  }
+
+  async #headerOf(located) {
+    const snap = located.snap;
+    const text = await this.#slice(snap, 0, Math.min(snap.size, HEADER_WINDOW));
+    return parseSessionHeader(text);
+  }
+
+  #unreadable(located, headerRead) {
+    return {
+      path: located.path,
+      size: located.snap.size,
+      lastModified: located.snap.lastModified,
+      headerRead,
+      state: headerRead.kind === "unreadable" ? "unreadable-header" : "unreadable-format",
+      format: headerRead.kind === "format" ? headerRead.found : undefined,
+      createdAt: headerRead.kind === "format" ? headerRead.createdAt : undefined,
+      updatedAt: located.snap.lastModified,
+      records: [],
+      violations: [],
+      endsWithNewline: true
+    };
+  }
+
+  /** Parse (or reuse) one session's log. The cache is keyed by path, size and mtime. */
+  async #load(id, useCache = true) {
+    const located = await this.#locate(id);
+    if (located.snap === undefined) return undefined;
+    if (useCache) {
+      const cached = this.#fresh(id, located);
+      if (cached !== undefined) return cached;
+    }
+    const headerRead = await this.#headerOf(located);
+    let loaded;
+    if (headerRead.kind !== "ok") {
+      loaded = this.#unreadable(located, headerRead);
+    } else if (headerRead.header.id !== id) {
+      loaded = this.#unreadable(located, { kind: "unreadable" });
+    } else {
+      const raw = await this.#slice(located.snap, 0, located.snap.size);
+      const records = parseSessionRecords(raw);
+      const violations = violationsOf(records, headerRead.header.format);
+      loaded = {
+        path: located.path,
+        size: located.snap.size,
+        lastModified: located.snap.lastModified,
+        headerRead,
+        header: headerRead.header,
+        format: headerRead.header.format,
+        state: violations.length === 0 ? "ok" : "invalid-records",
+        createdAt: headerRead.header.createdAt,
+        updatedAt: located.snap.lastModified ?? records.at(-1)?.time ?? headerRead.header.createdAt,
+        title: titleOf(records),
+        records,
+        violations,
+        endsWithNewline: raw === "" || raw.endsWith("\n")
+      };
+    }
+    if (useCache) this.#remember(id, loaded);
+    return loaded;
+  }
+
+  #summary(id, loaded) {
+    if (loaded.state === "unreadable-header" || loaded.state === "unreadable-format") {
+      return {
+        id,
+        state: loaded.state,
+        ...(loaded.format === undefined ? {} : { format: loaded.format }),
+        ...(loaded.createdAt === undefined ? {} : { createdAt: loaded.createdAt }),
+        ...(loaded.updatedAt === undefined ? {} : { updatedAt: loaded.updatedAt })
+      };
+    }
+    const unknownTypes = [...new Set(loaded.violations.map((entry) => entry.type))];
+    return {
+      id,
+      state: loaded.state,
+      format: loaded.format,
+      createdAt: loaded.createdAt,
+      updatedAt: loaded.updatedAt,
+      title: loaded.title,
+      records: loaded.records.length,
+      ...(unknownTypes.length === 0 ? {} : { unknownTypes })
+    };
+  }
+
   async current() {
-    const snap = await this.#fs.snapshot(this.#pointer());
-    if (snap === undefined) return undefined;
-    const id = (await snap.slice(0, snap.size)).trim();
-    if (!isSessionId(id)) return undefined;
-    return (await this.#fs.snapshot(this.#file(id))) === undefined ? undefined : id;
+    return await this.#retry(async () => {
+      const snap = await this.#snap(this.#pointer());
+      if (snap === undefined) return undefined;
+      const id = (await this.#slice(snap, 0, snap.size)).trim();
+      if (!isSessionId(id)) return undefined;
+      return (await this.exists(id)) ? id : undefined;
+    });
   }
 
   async setCurrent(id) {
-    const file = this.#file(id);
-    if ((await this.#fs.snapshot(file)) === undefined) throw new Error(`会话不存在：${String(id)}`);
+    const loaded = await this.#retry(() => this.#load(id));
+    if (loaded === undefined) throw new Error(`会话不存在：${String(id)}`);
+    if (loaded.state === "unreadable-header") throw new SessionHeaderError(id);
+    if (loaded.state === "unreadable-format") throw new SessionFormatMismatch(id, loaded.format ?? "unknown");
     await this.#fs.writeText(this.#pointer(), `${id}\n`);
   }
 
   async exists(id) {
-    return (await this.#fs.snapshot(this.#file(id))) !== undefined;
+    return await this.#retry(async () => (await this.#locate(id)).snap !== undefined);
   }
 
   async create() {
     let id = newSessionId();
     while (await this.exists(id)) id = newSessionId();
     const header = { type: "session", format: SESSION_FORMAT, id, instanceId: this.#cellId, createdAt: Date.now() };
-    await this.#fs.writeText(this.#file(id), `${JSON.stringify(header)}\n`);
+    await this.#fs.writeText(`${this.#dir(id)}/session.jsonl`, `${JSON.stringify(header)}\n`);
     await this.setCurrent(id);
     return id;
+  }
+
+  async inspect(id) {
+    return await this.#retry(async () => {
+      const loaded = await this.#load(id);
+      if (loaded === undefined) throw new Error(`会话不存在：${String(id)}`);
+      return this.#summary(id, loaded);
+    });
   }
 
   async list() {
@@ -281,43 +576,96 @@ export class WorkerSessionStore {
     const list = [];
     for (const entry of entries) {
       if (entry.kind !== "dir" || !isSessionId(entry.name)) continue;
-      const records = await this.read(entry.name);
-      const snap = await this.#fs.snapshot(this.#file(entry.name));
-      list.push({
-        id: entry.name,
-        title: titleOf(records),
-        updatedAt: snap?.lastModified ?? records.at(-1)?.time ?? 0,
-        records: records.length
-      });
+      const loaded = await this.#retry(() => this.#load(entry.name, false));
+      if (loaded === undefined) {
+        list.push({ id: entry.name, state: "unreadable-header" });
+        continue;
+      }
+      list.push(this.#summary(entry.name, loaded));
     }
-    list.sort((a, b) => b.updatedAt - a.updatedAt);
+    list.sort((left, right) => {
+      const leftTime = left.updatedAt ?? Number.NEGATIVE_INFINITY;
+      const rightTime = right.updatedAt ?? Number.NEGATIVE_INFINITY;
+      if (leftTime !== rightTime) return rightTime > leftTime ? 1 : -1;
+      const leftCreated = left.createdAt ?? Number.NEGATIVE_INFINITY;
+      const rightCreated = right.createdAt ?? Number.NEGATIVE_INFINITY;
+      if (leftCreated !== rightCreated) return rightCreated > leftCreated ? 1 : -1;
+      if (left.id === right.id) return 0;
+      return right.id > left.id ? 1 : -1;
+    });
     return list;
   }
 
   async read(id) {
-    const snap = await this.#fs.snapshot(this.#file(id));
-    if (snap === undefined) return [];
-    return parseSessionRecords(await snap.slice(0, snap.size));
+    return await this.#retry(async () => {
+      const loaded = await this.#load(id);
+      if (loaded === undefined) return [];
+      if (loaded.state === "unreadable-header") throw new SessionHeaderError(id);
+      if (loaded.state === "unreadable-format") throw new SessionFormatMismatch(id, loaded.format ?? "unknown");
+      return [...loaded.records];
+    });
   }
 
   async append(id, type, data = {}) {
-    this.#file(id);
+    this.#dir(id);
     return this.#enqueue(id, () => this.#append(id, type, data));
   }
 
+  #checkWritable(id, loaded, type) {
+    if (loaded.state === "unreadable-header") throw new SessionHeaderError(id);
+    if (loaded.state === "unreadable-format") throw new SessionFormatMismatch(id, loaded.format ?? "unknown");
+    const vocabulary = sessionVocabulary(loaded.format);
+    if (vocabulary === undefined) throw new SessionFormatMismatch(id, loaded.format ?? "unknown");
+    if (!vocabulary.has(type)) throw new SessionVocabularyError(id, loaded.format, [type]);
+    if (loaded.violations.length > 0) {
+      const types = [...new Set(loaded.violations.map((entry) => entry.type))];
+      throw new SessionVocabularyError(id, loaded.format, types, "log");
+    }
+  }
+
   async #append(id, type, data) {
-    const file = this.#file(id);
     for (let attempt = 0; attempt < APPEND_ATTEMPTS; attempt += 1) {
-      const snap = await this.#fs.snapshot(file);
-      if (snap === undefined) throw new Error(`会话不存在：${String(id)}`);
-      const tail = await this.#tail(snap);
-      const record = { type, seq: tail.lastSeq + 1, time: Date.now(), data };
-      const prefix = snap.size === 0 || tail.endsWithNewline ? "" : "\n";
+      const loaded = await this.#retry(() => this.#load(id));
+      if (loaded === undefined) throw new Error(`会话不存在：${String(id)}`);
+      this.#checkWritable(id, loaded, type);
+      const record = { type, seq: (loaded.records.at(-1)?.seq ?? 0) + 1, time: Date.now(), data };
+      const prefix = loaded.endsWithNewline ? "" : "\n";
       const line = `${prefix}${JSON.stringify(record)}\n`;
-      const result = await this.#fs.append(file, line, snap.size);
-      if (result && result.ok === true) return record;
-      if (result && result.code === "unsupported") return this.#appendRewrite(file, type, data);
-      if (result && (result.code === "conflict" || result.code === "busy")) {
+      const result = await this.#fs.append(loaded.path, line, loaded.size);
+      if (result && result.ok === true) {
+        let after;
+        try {
+          after = await this.#snap(loaded.path);
+        } catch {
+          after = undefined;
+        }
+        this.#remember(id, {
+          ...loaded,
+          size: after?.size ?? loaded.size + new TextEncoder().encode(line).length,
+          lastModified: after?.lastModified ?? loaded.lastModified,
+          records: [...loaded.records, record],
+          updatedAt: after?.lastModified ?? record.time,
+          endsWithNewline: true
+        });
+        return record;
+      }
+      if (result && result.code === "unsupported") {
+        try {
+          return await this.#appendRewrite(id, loaded, type, data);
+        } catch (error) {
+          if (isTransientRead(error) && attempt < APPEND_ATTEMPTS - 1) {
+            await delay(Math.min(40, 5 * (attempt + 1)));
+            continue;
+          }
+          throw error;
+        }
+      }
+      if (
+        result &&
+        (result.code === "conflict" ||
+          result.code === "busy" ||
+          (result.code === "error" && isTransientRead(result.error)))
+      ) {
         await delay(Math.min(40, 5 * (attempt + 1)));
         continue;
       }
@@ -327,40 +675,29 @@ export class WorkerSessionStore {
     throw new Error(`追加会话记录失败：多次冲突或文件被占用（${String(id)}）`);
   }
 
-  async #appendRewrite(file, type, data) {
-    const snap = await this.#fs.snapshot(file);
+  async #appendRewrite(id, loaded, type, data) {
+    this.#checkWritable(id, loaded, type);
+    const snap = await this.#snap(loaded.path);
     if (snap === undefined) throw new Error("会话文件不存在");
-    const raw = await snap.slice(0, snap.size);
-    const tail = await this.#tail(snap);
-    const record = { type, seq: tail.lastSeq + 1, time: Date.now(), data };
+    const raw = await this.#slice(snap, 0, snap.size);
+    const record = { type, seq: (loaded.records.at(-1)?.seq ?? 0) + 1, time: Date.now(), data };
     const prefix = raw === "" || raw.endsWith("\n") ? raw : `${raw}\n`;
-    await this.#fs.writeText(file, `${prefix}${JSON.stringify(record)}\n`);
-    return record;
-  }
-
-  async #tail(snap) {
-    let window = TAIL_WINDOW;
-    for (;;) {
-      const start = Math.max(0, snap.size - window);
-      const text = await snap.slice(start, snap.size);
-      const lines = text.split("\n");
-      if (start > 0) lines.shift();
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const line = lines[i].trim();
-        if (line === "") continue;
-        let parsed;
-        try {
-          parsed = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (isValidRecord(parsed)) {
-          return { lastSeq: parsed.seq, endsWithNewline: snap.size === 0 || text.endsWith("\n") };
-        }
-      }
-      if (start === 0) return { lastSeq: 0, endsWithNewline: snap.size === 0 || text.endsWith("\n") };
-      window *= 2;
+    await this.#fs.writeText(loaded.path, `${prefix}${JSON.stringify(record)}\n`);
+    let after;
+    try {
+      after = await this.#snap(loaded.path);
+    } catch {
+      after = undefined;
     }
+    this.#remember(id, {
+      ...loaded,
+      size: after?.size ?? snap.size,
+      lastModified: after?.lastModified ?? snap.lastModified,
+      records: [...loaded.records, record],
+      updatedAt: after?.lastModified ?? record.time,
+      endsWithNewline: true
+    });
+    return record;
   }
 
   async rename(id, title) {
@@ -371,11 +708,12 @@ export class WorkerSessionStore {
 
   async delete(id) {
     this.#dir(id);
+    this.#cache.delete(id);
     await this.#fs.removeDir(`${this.#base()}/${id}`);
   }
 }
 
-const METHOD_NAMES = new Set(["current", "setCurrent", "create", "list", "read", "append", "rename", "delete"]);
+const METHOD_NAMES = new Set(["current", "setCurrent", "create", "list", "read", "append", "rename", "delete", "inspect"]);
 const stores = new Map();
 
 function storeFor(cellId) {

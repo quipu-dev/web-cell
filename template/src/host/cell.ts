@@ -8,13 +8,28 @@
 import { Vfs } from "./vfs.js";
 import { sessionTitle, type SessionRecord } from "./session.js";
 import { SessionClient } from "./session-client.js";
-import { buildSystemPrompt, buildBlocks, renderBlock, blockDigest } from "./prompt.js";
+import { buildSystemPrompt, buildBlocks, renderBlock, blockDigest, frozenPromptText } from "./prompt.js";
 import { streamChat, errorMessageOf, randomId, type ChatContentPart, type ChatMessage } from "./model.js";
 import { createTools, type ToolDef, type ToolResult } from "./tools.js";
 import { TestRunner } from "./test-runner.js";
 import { applyChanges, appendRunLog } from "./apply.js";
-import { historyItems } from "./history.js";
-import { AttachmentStore, imageRefList, imageRefOf, type ImageRef } from "./attachments.js";
+import { historyDelta } from "./history.js";
+import { projectConversation, trailingDraft } from "./conversation.js";
+import { pendingSteers } from "./inbox.js";
+import {
+  canResume,
+  interruptionReason,
+  isOpen,
+  isResumable,
+  lastTurn,
+  MAX_AUTO_RESUME,
+  resumeCount,
+  resumeLimit,
+  type ResumeMode,
+  type ResumeReason
+} from "./turn.js";
+import { resumeNotice } from "./resume-notice.js";
+import { AttachmentStore, imageRefList, type ImageRef } from "./attachments.js";
 import {
   MACHINE_FILES,
   parseModelProfile,
@@ -25,8 +40,7 @@ import {
   viewConfig
 } from "./config.js";
 import type { CellCtx } from "./ctx.js";
-import type { CellEvent } from "../contract.js";
-import type { ApplyResult } from "../contract.js";
+import type { ApplyResult, CellEvent, HistoryDelta } from "../contract.js";
 import type { Catalog, Config, Item, SessionSummary, ToolImage } from "../shell/index.js";
 
 const BLOCK_LABELS: Record<string, string> = {
@@ -50,18 +64,6 @@ function omittedImageText(ref: ImageRef): string {
   return `[图片已省略：当前模型不接收图片（${ref.mediaType}，${ref.width}×${ref.height}）]`;
 }
 
-function lastTurnBoundary(records: SessionRecord[]): { type: "open" | "ended"; record: SessionRecord } | null {
-  for (let i = records.length - 1; i >= 0; i -= 1) {
-    const record = records[i]!;
-    if (record.type === "turn/end") return { type: "ended", record };
-    if (record.type === "turn/start" || record.type === "turn/resume") return { type: "open", record };
-    if (record.type === "turn/interrupt") {
-      return { type: "ended", record: { ...record, data: { ...record.data, reason: "crash" } } };
-    }
-  }
-  return null;
-}
-
 export class Cell {
   readonly ctx: CellCtx;
   readonly cellId: string;
@@ -83,7 +85,6 @@ export class Cell {
   #listeners = new Set<(event: CellEvent) => void>();
   #abort: AbortController | undefined;
   #turnId: string | undefined;
-  #pendingSteer: SessionRecord[] = [];
   #handoffPending = false;
   #applyQueue: Promise<unknown> = Promise.resolve();
 
@@ -126,7 +127,26 @@ export class Cell {
     } catch {
       // agent.json is optional at runtime; the site's name stands in
     }
-    this.sessionId = (await this.sessions.current()) ?? (await this.sessions.create());
+    const pointer = await this.sessions.current();
+    let id: string | undefined;
+    if (pointer !== undefined) {
+      const info = await this.#inspectSession(pointer);
+      if (info !== undefined && (info.state === "ok" || info.state === "invalid-records")) id = pointer;
+    }
+    this.sessionId = id ?? (await this.sessions.create());
+  }
+
+  async #inspectSession(id = this.sessionId) {
+    try {
+      return await this.sessions.inspect(id);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A session with a type outside its format's vocabulary is readable but not writable. */
+  async #writable(): Promise<boolean> {
+    return (await this.#inspectSession())?.state === "ok";
   }
 
   /** Install the prompt, refresh context blocks and recover an unfinished turn. */
@@ -141,20 +161,33 @@ export class Cell {
     await this.activate();
   }
 
-  async #ensurePrompt(): Promise<void> {
+  /**
+   * The prompt this session uses: its frozen `session/prompt` snapshot when one
+   * exists, otherwise a fresh one recorded now. The model request and the
+   * transcript head must read the same text even after a host generation swap
+   * with a newer prompt; a frozen snapshot is never rewritten.
+   */
+  async #ensurePrompt(): Promise<string> {
     const records = await this.records();
-    if (!records.some((record) => record.type === "session/prompt")) {
-      await this.sessions.append(this.sessionId, "session/prompt", { text: this.systemPrompt });
-    }
+    const frozen = frozenPromptText(records);
+    if (frozen !== undefined) return frozen;
+    if (!(await this.#writable())) return this.systemPrompt;
+    await this.sessions.append(this.sessionId, "session/prompt", { text: this.systemPrompt });
+    return this.systemPrompt;
   }
 
   async records(): Promise<SessionRecord[]> {
     return this.sessions.read(this.sessionId);
   }
 
-  async history(): Promise<Item[]> {
-    const items = historyItems(await this.records());
-    return this.#withImageUrls(items);
+  async history(after?: number): Promise<HistoryDelta> {
+    const delta = historyDelta(await this.records(), after);
+    return {
+      head: await this.#withImageUrls(delta.head),
+      prefix: delta.prefix,
+      items: await this.#withImageUrls(delta.items),
+      cursor: delta.cursor
+    };
   }
 
   /** Admit one picture into the cell's attachment store; returns its durable reference. */
@@ -206,31 +239,70 @@ export class Cell {
   }
 
   async #resumeIfNeeded(): Promise<void> {
+    if (!(await this.#writable())) return;
     const records = await this.records();
-    const boundary = lastTurnBoundary(records);
-    if (boundary === null) return;
-    let reason: string | undefined;
-    const boundaryReason = boundary.record.data.reason;
-    if (boundary.type === "ended" && (boundaryReason === "reload" || boundaryReason === "crash")) {
-      reason = String(boundaryReason);
-    } else if (boundary.type === "open") {
-      reason = "crash";
-      const turnId = String(boundary.record.data.turnId ?? "");
+    const turn = lastTurn(records);
+    if (turn === undefined) return;
+    let mode: ResumeMode;
+    let reason: ResumeReason;
+    if (isOpen(turn)) {
       await this.#appendUnmatchedToolResults("结果未知：回合被中断（页面刷新/崩溃）");
-      await this.sessions.append(this.sessionId, "turn/interrupt", { turnId, reason });
+      await this.sessions.append(this.sessionId, "turn/interrupt", { turnId: turn.turnId, reason: "crash" });
+      // Close the turn the dead page left open before deciding whether to
+      // continue it, so an exhausted budget leaves it resumable by hand.
+      await this.sessions.append(this.sessionId, "turn/end", {
+        turnId: turn.turnId,
+        status: "interrupted",
+        reason: "crash"
+      });
+      mode = "auto";
+      reason = "crash";
+    } else if (turn.end?.status === "interrupted") {
+      if (turn.end.reason === "reload") {
+        mode = "reload";
+        reason = "reload";
+      } else if (turn.end.reason === "crash") {
+        mode = "auto";
+        reason = "crash";
+      } else {
+        // A reader's stop and an error wait for an explicit continue.
+        return;
+      }
+    } else {
+      return;
     }
-    if (reason === undefined) return;
-    const turnId = String(boundary.record.data.turnId ?? "");
-    const silent = reason === "reload";
-    await this.sessions.append(this.sessionId, "message/notice", {
-      text: `上一回合因${reason === "reload" ? "热替换" : "页面刷新或崩溃"}中断，现在继续。`,
-      ...(silent ? { silent: true } : {})
+    if (mode === "auto") {
+      const allowed = canResume(turn, "auto");
+      if (!allowed.ok) {
+        await this.sessions.append(this.sessionId, "turn/abandon", { turnId: turn.turnId, reason: "limit" });
+        await this.sessions.append(this.sessionId, "message/notice", {
+          text: `自动续跑已停止：这个回合已经自动续跑 ${MAX_AUTO_RESUME} 次。可以手动继续。`
+        });
+        return;
+      }
+    }
+    const limit = mode === "auto" ? resumeLimit("auto") : undefined;
+    const modeAttempt = mode === "auto" ? resumeCount(turn, "auto") + 1 : undefined;
+    const notice = resumeNotice({
+      reason,
+      mode,
+      ...(modeAttempt === undefined ? {} : { attempt: modeAttempt }),
+      ...(limit === undefined ? {} : { limit }),
+      hasDraft: trailingDraft(records) !== ""
     });
-    await this.sessions.append(this.sessionId, "turn/resume", { turnId, mode: reason === "reload" ? "reload" : "auto", reason });
-    void this.runTurn({ resume: true, turnId, reason });
+    const silent = mode === "reload";
+    await this.sessions.append(this.sessionId, "message/notice", { text: notice, ...(silent ? { silent: true } : {}) });
+    await this.sessions.append(this.sessionId, "turn/resume", {
+      turnId: turn.turnId,
+      mode,
+      reason,
+      attempt: turn.attempts + 1
+    });
+    void this.runTurn({ resume: true, turnId: turn.turnId, reason });
   }
 
   async ensureContext(): Promise<void> {
+    if (!(await this.#writable())) return;
     const blocks = await buildBlocks(this.vfs, { name: this.name, cellId: this.cellId }, this.tools.tools);
     const records = await this.records();
     const held = new Map<string, { digest?: unknown; names?: unknown }>();
@@ -372,42 +444,34 @@ export class Cell {
     return parts;
   }
 
-  async buildMessages(profile: { inputModalities?: readonly string[] } = {}): Promise<ChatMessage[]> {
-    const records = await this.records();
+  async #messagesFrom(
+    records: SessionRecord[],
+    profile: { model?: string; inputModalities?: readonly string[] }
+  ): Promise<ChatMessage[]> {
     const messages: ChatMessage[] = [];
-    for (const record of records) {
-      const data = record.data;
-      if (record.type === "message/context") {
-        messages.push({ role: "user", content: String(data.text ?? "") });
-      } else if (record.type === "message/user") {
-        const text = typeof data.text === "string" ? data.text : "";
-        const wrapped = data.steer === true ? `<softlet:interjection>\n${text}\n</softlet:interjection>` : text;
-        messages.push({ role: "user", content: await this.#userContent(wrapped, imageRefList(data.images), profile) });
-      } else if (record.type === "message/notice") {
-        if (data.silent === true) continue;
-        const text = String(data.text ?? "");
-        messages.push({ role: "user", content: text.includes("<softlet:") ? text : `（运行时通知）${text}` });
-      } else if (record.type === "message/assistant") {
-        const reasoning = typeof data.reasoning === "string" ? data.reasoning : "";
-        const toolCalls = Array.isArray(data.toolCalls)
-          ? (data.toolCalls as { id: string; name: string; arguments: Record<string, unknown> }[])
-          : [];
+    for (const message of projectConversation(records, profile.model === undefined ? {} : { model: profile.model })) {
+      if (message.role === "user") {
+        messages.push({ role: "user", content: await this.#userContent(message.text, message.images, profile) });
+      } else if (message.role === "assistant") {
         messages.push({
           role: "assistant",
-          content: typeof data.text === "string" ? data.text : "",
-          ...(reasoning === "" ? {} : { reasoning }),
-          ...(toolCalls.length === 0 ? {} : { toolCalls })
+          content: message.text ?? "",
+          ...(message.reasoning === undefined ? {} : { reasoning: message.reasoning }),
+          ...(message.toolCalls === undefined ? {} : { toolCalls: message.toolCalls })
         });
-      } else if (record.type === "message/tool") {
-        const image = data.isError === true ? undefined : imageRefOf(data.image);
+      } else {
         messages.push({
           role: "tool",
-          toolCallId: String(data.toolCallId ?? ""),
-          content: await this.#toolContent(String(data.text ?? ""), image, profile)
+          toolCallId: message.toolCallId,
+          content: await this.#toolContent(message.text, message.isError === true ? undefined : message.image, profile)
         });
       }
     }
     return messages;
+  }
+
+  async buildMessages(profile: { model?: string; inputModalities?: readonly string[] } = {}): Promise<ChatMessage[]> {
+    return this.#messagesFrom(await this.records(), profile);
   }
 
   async #ensureSessionTitle(text: string): Promise<void> {
@@ -420,6 +484,7 @@ export class Cell {
 
   async send(text: string, images?: { id: string }[]): Promise<{ ok: boolean; error?: string }> {
     if (this.running) return { ok: false, error: "当前回合正在运行" };
+    if (!(await this.#writable())) return { ok: false, error: "这个会话里有本格式不允许的记录类型，只能查看，不能继续写入" };
     const refs = await this.#resolveImages(images);
     if (text.trim() === "" && refs.length === 0) return { ok: false, error: "消息不能为空" };
     void this.runTurn({ user: true, text, images: refs });
@@ -442,30 +507,37 @@ export class Cell {
 
   async steer(text: string, images?: { id: string }[]): Promise<{ ok: boolean; error?: string }> {
     if (!this.running) return { ok: false, error: "没有运行中的回合" };
+    if (!(await this.#writable())) return { ok: false, error: "这个会话里有本格式不允许的记录类型，只能查看，不能继续写入" };
     const refs = await this.#resolveImages(images);
     if (text.trim() === "" && refs.length === 0) return { ok: false, error: "消息不能为空" };
-    const record = await this.sessions.append(this.sessionId, "message/user", {
+    await this.sessions.append(this.sessionId, "message/user", {
       text,
       steer: true,
       ...(refs.length === 0 ? {} : { images: refs })
     });
-    this.#pendingSteer.push(record);
     return { ok: true };
   }
 
   async continueTurn(): Promise<boolean> {
     if (this.running || this.disposed) return false;
+    if (!(await this.#writable())) return false;
     const records = await this.records();
-    const boundary = lastTurnBoundary(records);
-    if (!boundary || boundary.type !== "ended") return false;
-    if (boundary.record.data.status !== "interrupted") return false;
-    const reason = boundary.record.data.reason;
-    if (reason !== "user" && reason !== "error") return false;
-    const turnId = String(boundary.record.data.turnId ?? "");
+    const turn = lastTurn(records);
+    if (turn === undefined || !isResumable(turn) || isOpen(turn)) return false;
+    if (turn.end?.status !== "interrupted") return false;
+    const mode: ResumeMode = "manual";
+    const reason = interruptionReason(turn, mode);
     await this.#appendUnmatchedToolResults("结果未知：回合被中断（用户停止/出错）");
-    await this.sessions.append(this.sessionId, "message/notice", { text: "继续上一回合。" });
-    await this.sessions.append(this.sessionId, "turn/resume", { turnId, mode: "manual", reason });
-    void this.runTurn({ resume: true, turnId, reason });
+    const updated = await this.records();
+    const notice = resumeNotice({ reason, mode, hasDraft: trailingDraft(updated) !== "" });
+    await this.sessions.append(this.sessionId, "message/notice", { text: notice });
+    await this.sessions.append(this.sessionId, "turn/resume", {
+      turnId: turn.turnId,
+      mode,
+      reason,
+      attempt: turn.attempts + 1
+    });
+    void this.runTurn({ resume: true, turnId: turn.turnId, reason });
     return true;
   }
 
@@ -505,6 +577,10 @@ export class Cell {
     this.running = true;
     this.#abort = new AbortController();
     const signal = this.#abort.signal;
+    const system = await this.#ensurePrompt();
+    // The history this run projects at its start. A steering sentence at or
+    // below it is already in the conversation; only a later one is pending.
+    const baseline = (await this.records()).at(-1)?.seq ?? 0;
     let turnId = options.turnId;
     if (!turnId) {
       turnId = randomId("turn");
@@ -558,12 +634,23 @@ export class Cell {
         }
         const profile = view.profile;
         await this.ensureContext();
-        const steerSeqs = this.#pendingSteer.map((record) => record.seq);
-        const steered = this.#pendingSteer;
-        this.#pendingSteer = [];
-        const messages = await this.buildMessages(profile);
-        await this.sessions.append(this.sessionId, "turn/request", { turnId, seqs: steerSeqs });
-        for (const record of steered) {
+        const records = await this.records();
+        const pending = pendingSteers(records, baseline);
+        const seqs = pending.map((record) => record.seq);
+        // Project with the request record this request is about to write, so
+        // the steering sentences it carries land at this request's boundary.
+        const withRequest: SessionRecord[] = [
+          ...records,
+          {
+            type: "turn/request",
+            seq: (records.at(-1)?.seq ?? 0) + 1,
+            time: Date.now(),
+            data: { turnId, seqs }
+          }
+        ];
+        const messages = await this.#messagesFrom(withRequest, profile);
+        await this.sessions.append(this.sessionId, "turn/request", { turnId, seqs });
+        for (const record of pending) {
           const text = typeof record.data.text === "string" ? record.data.text : "";
           const refs = imageRefList(record.data.images);
           const images = refs === undefined ? undefined : await this.#withUrls(refs);
@@ -580,7 +667,7 @@ export class Cell {
           profile,
           apiKey: view.credential.value,
           sessionId: this.sessionId,
-          system: this.systemPrompt,
+          system,
           messages,
           tools: this.tools.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })),
           signal,
@@ -749,15 +836,23 @@ export class Cell {
     const list = await this.sessions.list();
     return list.map((session) => ({
       id: session.id,
-      title: session.title,
-      updatedAt: session.updatedAt,
-      records: session.records,
+      state: session.state,
+      ...(session.format === undefined ? {} : { format: session.format }),
+      ...(session.title === undefined ? {} : { title: session.title }),
+      ...(session.createdAt === undefined ? {} : { createdAt: session.createdAt }),
+      ...(session.updatedAt === undefined ? {} : { updatedAt: session.updatedAt }),
+      ...(session.records === undefined ? {} : { records: session.records }),
+      ...(session.unknownTypes === undefined ? {} : { unknownTypes: session.unknownTypes }),
       running: session.id === this.sessionId && this.running
     }));
   }
 
   async selectSession(id: string): Promise<void> {
     if (this.running) throw new Error("回合运行中，不能切换会话");
+    const info = await this.sessions.inspect(id);
+    if (info.state !== "ok" && info.state !== "invalid-records") {
+      throw new Error("这个会话的文件本版本读不了：未打开，也未修改");
+    }
     await this.sessions.setCurrent(id);
     this.sessionId = id;
     await this.#ensurePrompt();
@@ -787,6 +882,8 @@ export class Cell {
   }
 
   async renameSession(id: string, title: string): Promise<void> {
+    const info = await this.sessions.inspect(id);
+    if (info.state !== "ok") throw new Error("这个会话只读（读不了或含词表外记录），不能改名");
     await this.sessions.rename(id, title);
   }
 

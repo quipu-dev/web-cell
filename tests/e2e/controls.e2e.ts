@@ -36,7 +36,7 @@ it('stops a single js call without stopping the turn', async () => {
   await waitFor(cdp, "row stop button visible", `!!document.querySelector(".row-stop")`);
   await cdp.evaluate(`window.__webCell.cell.steer("中途插话")`);
   const pendingSteer = await cdp.evaluate(`(async () => {
-    const items = await window.__webCell.cell.history();
+    const items = (await window.__webCell.cell.history()).items;
     const steer = items.find((item) => item.kind === "user" && item.text === "中途插话");
     return steer ? steer.read : "missing";
   })()`);
@@ -66,7 +66,7 @@ it('stops a single js call without stopping the turn', async () => {
   await waitFor(cdp, "stop turn settled", "window.__webCell && window.__webCell.cell.running === false");
   await waitFor(cdp, "stop button gone after result", `document.querySelectorAll(".row-stop").length === 0`);
   const carriedSteer = await cdp.evaluate(`(async () => {
-    const items = await window.__webCell.cell.history();
+    const items = (await window.__webCell.cell.history()).items;
     const steer = items.find((item) => item.kind === "user" && item.text === "中途插话");
     return steer ? steer.read : "missing";
   })()`);

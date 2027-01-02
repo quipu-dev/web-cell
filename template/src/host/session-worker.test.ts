@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { SESSION_FORMAT as HOST_SESSION_FORMAT } from "./session.js";
-import { SESSION_FORMAT, WorkerSessionStore, isSessionId, parseSessionRecords } from "./session-worker.js";
+import {
+  SESSION_FORMAT as HOST_SESSION_FORMAT,
+  SESSION_FORMAT_RECORDS as HOST_SESSION_FORMAT_RECORDS,
+  SESSION_FORMATS as HOST_SESSION_FORMATS
+} from "./session.js";
+import {
+  SESSION_FORMAT,
+  SESSION_FORMAT_RECORDS,
+  SESSION_FORMATS,
+  WorkerSessionStore,
+  isSessionId,
+  parseSessionHeader,
+  parseSessionRecords
+} from "./session-worker.js";
 
 /**
  * An in-memory stand-in for the OPFS adapter. Each async method yields one
@@ -71,8 +83,10 @@ const CELL = "cell-1";
 const pathOf = (id: string) => `cells/${CELL}/data/sessions/${id}/session.jsonl`;
 
 describe("session worker store", () => {
-  it("keeps the session format literal aligned with the host", () => {
+  it("keeps the session format literal and vocabulary aligned with the host", () => {
     expect(SESSION_FORMAT).toBe(HOST_SESSION_FORMAT);
+    expect(SESSION_FORMAT_RECORDS).toEqual(HOST_SESSION_FORMAT_RECORDS);
+    expect(SESSION_FORMATS).toEqual(HOST_SESSION_FORMATS);
   });
 
   it("creates a session with a header, appends monotonic records and reads them back", async () => {
@@ -162,6 +176,109 @@ describe("session worker store", () => {
     await store.delete(newer);
     expect(await store.exists(newer)).toBe(false);
     expect((await store.list()).map((entry) => entry.id)).toEqual([older]);
+  });
+
+  it("reports an unknown format without hiding or opening the session", async () => {
+    const fs = new MemorySessionFs();
+    const store = new WorkerSessionStore(CELL, fs as never);
+    const id = "s-unknown";
+    const path = pathOf(id);
+    fs.files.set(
+      path,
+      `${JSON.stringify({ type: "session", format: "format-from-another-build", id, instanceId: CELL, createdAt: 1 })}\n` +
+        `${JSON.stringify({ type: "message/user", seq: 1, time: 2, data: { text: "kept" } })}\n`
+    );
+    fs.mtimes.set(path, ++fs.clock);
+    expect(await store.inspect(id)).toMatchObject({ id, state: "unreadable-format", format: "format-from-another-build" });
+    expect((await store.list())[0]).toMatchObject({ id, state: "unreadable-format", format: "format-from-another-build" });
+    await expect(store.read(id)).rejects.toMatchObject({ name: "SessionFormatMismatch" });
+    await expect(store.append(id, "message/user", { text: "new" })).rejects.toMatchObject({
+      name: "SessionFormatMismatch"
+    });
+    await expect(store.setCurrent(id)).rejects.toMatchObject({ name: "SessionFormatMismatch" });
+    expect(fs.files.get(path)).toContain("kept");
+  });
+
+  it("opens a readable session whose log holds a type outside its format vocabulary read-only", async () => {
+    const fs = new MemorySessionFs();
+    const store = new WorkerSessionStore(CELL, fs as never);
+    const id = "s-invalid";
+    const path = pathOf(id);
+    fs.files.set(
+      path,
+      `${JSON.stringify({ type: "session", format: SESSION_FORMAT, id, instanceId: CELL, createdAt: 1 })}\n` +
+        `${JSON.stringify({ type: "message/user", seq: 1, time: 2, data: { text: "ok" } })}\n` +
+        `${JSON.stringify({ type: "future/record", seq: 2, time: 3, data: {} })}\n`
+    );
+    fs.mtimes.set(path, ++fs.clock);
+    expect(await store.inspect(id)).toMatchObject({
+      id,
+      state: "invalid-records",
+      unknownTypes: ["future/record"]
+    });
+    expect((await store.read(id)).map((record) => record.type)).toEqual(["message/user", "future/record"]);
+    await expect(store.append(id, "message/user", { text: "new" })).rejects.toMatchObject({
+      name: "SessionVocabularyError"
+    });
+    await expect(store.rename(id, "name")).rejects.toMatchObject({ name: "SessionVocabularyError" });
+    expect(fs.files.get(path)).not.toContain("new");
+  });
+
+  it("refuses a record type outside the format before writing", async () => {
+    const fs = new MemorySessionFs();
+    const store = new WorkerSessionStore(CELL, fs as never);
+    const id = await store.create();
+    const before = fs.files.get(pathOf(id));
+    await expect(store.append(id, "future/record", {})).rejects.toMatchObject({ name: "SessionVocabularyError" });
+    expect(fs.files.get(pathOf(id))).toBe(before);
+  });
+
+  it("reads a pre-format legacy file in place, adopts version:1, and appends there", async () => {
+    const fs = new MemorySessionFs();
+    const store = new WorkerSessionStore(CELL, fs as never);
+    const id = "s-legacy";
+    const legacy = `cells/${CELL}/data/sessions/${id}/session.v1.jsonl`;
+    fs.files.set(
+      legacy,
+      `${JSON.stringify({ type: "session", version: 1, id, instanceId: CELL, createdAt: 1 })}\n` +
+        `${JSON.stringify({ type: "message/user", seq: 1, time: 2, data: { text: "old" } })}\n`
+    );
+    fs.mtimes.set(legacy, ++fs.clock);
+    expect(await store.inspect(id)).toMatchObject({ id, state: "ok", format: SESSION_FORMAT });
+    expect((await store.read(id)).map((record) => record.data.text)).toEqual(["old"]);
+    const added = await store.append(id, "message/user", { text: "new" });
+    expect(added.seq).toBe(2);
+    expect(fs.files.has(pathOf(id))).toBe(false);
+    expect(fs.files.get(legacy)).toContain("new");
+    expect(parseSessionHeader(fs.files.get(legacy) ?? "").kind).toBe("ok");
+  });
+
+  it("caches parsed sessions by size and mtime, and notices an external append", async () => {
+    const fs = new MemorySessionFs();
+    const store = new WorkerSessionStore(CELL, fs as never);
+    const id = await store.create();
+    await store.append(id, "message/user", { text: "one" });
+    expect((await store.read(id)).length).toBe(1);
+    expect((await store.read(id)).length).toBe(1);
+    const path = pathOf(id);
+    fs.files.set(
+      path,
+      `${fs.files.get(path) ?? ""}${JSON.stringify({ type: "message/user", seq: 2, time: 9, data: { text: "two" } })}\n`
+    );
+    fs.mtimes.set(path, ++fs.clock);
+    expect((await store.read(id)).map((record) => record.data.text)).toEqual(["one", "two"]);
+  });
+
+  it("reports an unreadable header and still lists the session", async () => {
+    const fs = new MemorySessionFs();
+    const store = new WorkerSessionStore(CELL, fs as never);
+    const id = "s-broken";
+    const path = pathOf(id);
+    fs.files.set(path, "not json\n");
+    fs.mtimes.set(path, ++fs.clock);
+    expect(await store.inspect(id)).toMatchObject({ id, state: "unreadable-header" });
+    expect((await store.list())[0]).toMatchObject({ id, state: "unreadable-header" });
+    await expect(store.read(id)).rejects.toMatchObject({ name: "SessionHeaderError" });
   });
 
   it("parses records with the same tolerance as the host reader", () => {

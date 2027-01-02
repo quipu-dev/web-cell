@@ -15,6 +15,14 @@ import type {
   ToolImage
 } from "./shell/index.js";
 
+/** The transcript delta a page merges onto the prefix it already holds. */
+export type HistoryDelta = {
+  head: Item[];
+  prefix: number;
+  items: Item[];
+  cursor: number;
+};
+
 export type CellEvent =
   | { type: "history" }
   | { type: "turn"; running: boolean }
@@ -112,7 +120,7 @@ export type CellApi = {
   onPageUpdate(listener: (state: PageUpdateState) => void): () => void;
   updatePage(): Promise<boolean>;
   goHome(): void;
-  history(): Promise<Item[]>;
+  history(after?: number): Promise<HistoryDelta>;
   listSessions(): Promise<SessionSummary[]>;
   send(text: string, images?: { id: string }[]): Promise<{ ok: boolean; error?: string }>;
   steer(text: string, images?: { id: string }[]): Promise<{ ok: boolean; error?: string }>;

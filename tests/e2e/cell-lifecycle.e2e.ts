@@ -281,6 +281,6 @@ it('keeps the source, session and stage across a reload', async () => {
     "stage after reload",
     `document.querySelector(".stage").textContent.includes("Hello from the cell")`
   );
-  const reloaded = await cdp.evaluate(`(async () => (await window.__webCell.cell.history()).some(item => item.kind === "user" && item.text === "把页面改成 hello"))()`);
+  const reloaded = await cdp.evaluate(`(async () => (await window.__webCell.cell.history()).items.some(item => item.kind === "user" && item.text === "把页面改成 hello"))()`);
   assert(reloaded, "session history survived the reload");
 });

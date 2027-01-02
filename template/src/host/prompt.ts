@@ -7,6 +7,7 @@
  * appended and rides the next request. The latest block with a name wins.
  */
 import { Vfs } from "./vfs.js";
+import type { SessionRecord } from "./session.js";
 
 const LATEST = "以下是本会话的最新一份；与更早的同名内容冲突时，以此为准。";
 const MAX_CONVENTION = 40_000;
@@ -39,6 +40,12 @@ export function buildSystemPrompt(): string {
     `<context_blocks>\n${BLOCK_RULE}\n</context_blocks>`,
     `<rules>\n${UNIVERSAL_RULES.map((rule) => `- ${rule}`).join("\n")}\n</rules>`
   ].join("\n\n");
+}
+
+/** The prompt a session already froze: the last `session/prompt` with text. */
+export function frozenPromptText(records: readonly SessionRecord[]): string | undefined {
+  const record = records.filter((entry) => entry.type === "session/prompt").at(-1);
+  return typeof record?.data.text === "string" && record.data.text !== "" ? record.data.text : undefined;
 }
 
 export type CellEnv = { name: string; cellId: string };

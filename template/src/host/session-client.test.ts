@@ -38,7 +38,8 @@ function makePeer(options: { hangPing?: boolean; failMethod?: boolean } = {}): F
           current: "s-one",
           setCurrent: undefined,
           create: "s-two",
-          list: [{ id: "s-one", title: "one", updatedAt: 1, records: 0 }],
+          list: [{ id: "s-one", state: "ok", title: "one", updatedAt: 1, records: 0 }],
+          inspect: { id: "s-one", state: "ok", title: "one", updatedAt: 1, records: 0 },
           read: [{ type: "message/user", seq: 1, time: 1, data: { text: "hi" } }],
           append: { type: "message/user", seq: 2, time: 2, data: { text: "ok" } },
           rename: { type: "session/title", seq: 3, time: 3, data: { title: "renamed" } },
@@ -108,6 +109,7 @@ describe("session client", () => {
     await client.setCurrent("s-one");
     expect(await client.create()).toBe("s-two");
     expect((await client.list())[0]?.id).toBe("s-one");
+    expect((await client.inspect("s-one")).state).toBe("ok");
     expect((await client.read("s-one"))[0]?.seq).toBe(1);
     expect((await client.append("s-one", "message/user", { text: "ok" }))?.seq).toBe(2);
     expect((await client.rename("s-one", "renamed"))?.seq).toBe(3);
@@ -119,6 +121,7 @@ describe("session client", () => {
       "setCurrent",
       "create",
       "list",
+      "inspect",
       "read",
       "append",
       "rename",

@@ -11,7 +11,7 @@ import {
   type Theme,
   type ToolImage
 } from "../shell/index.js";
-import { applyChatEvent } from "./live.js";
+import { applyChatEvent, mergeHistory } from "./live.js";
 import { applyTheme, readTheme, saveTheme } from "./theme.js";
 import type { CellApi, CellEvent } from "../contract.js";
 import Stage from "../stage/App.js";
@@ -72,6 +72,12 @@ export function App(props: { cell: CellApi }) {
   const [autoFailed, setAutoFailed] = useState(false);
   const alive = useRef(true);
   const updatingRef = useRef(false);
+  /** The prefix the page already has, and the session it belongs to. */
+  const cursorRef = useRef(0);
+  const headRef = useRef<Item[]>([]);
+  const itemsRef = useRef<Item[]>([]);
+  const historySessionRef = useRef(cell.sessionId);
+  const historySeq = useRef(0);
 
   const refreshConfig = useCallback(async () => {
     const [nextConfig, nextCatalog] = await Promise.all([cell.getConfig(), cell.getCatalog()]);
@@ -88,8 +94,23 @@ export function App(props: { cell: CellApi }) {
   }, [cell]);
 
   const reloadHistory = useCallback(async () => {
-    const next = await cell.history();
-    if (alive.current) setItems(next);
+    const session = cell.sessionId;
+    if (session !== historySessionRef.current) {
+      historySessionRef.current = session;
+      cursorRef.current = 0;
+      headRef.current = [];
+      itemsRef.current = [];
+      setItems([]);
+    }
+    const seq = ++historySeq.current;
+    const cursor = cursorRef.current;
+    const delta = await cell.history(cursor > 0 ? cursor : undefined);
+    if (!alive.current || seq !== historySeq.current || cell.sessionId !== session) return;
+    const merged = mergeHistory(itemsRef.current, headRef.current.length, delta);
+    headRef.current = delta.head;
+    cursorRef.current = delta.cursor;
+    itemsRef.current = merged;
+    setItems(merged);
   }, [cell]);
 
   useEffect(() => {
@@ -109,7 +130,13 @@ export function App(props: { cell: CellApi }) {
         setError(event.error);
       }
       const chat = eventToChat(event);
-      if (chat !== undefined) setItems((previous) => applyChatEvent(previous, chat));
+      if (chat !== undefined) {
+        // Keep the ref ahead of React so a history merge that resolves during
+        // a live stream merges onto the rows that have already arrived.
+        const next = applyChatEvent(itemsRef.current, chat);
+        itemsRef.current = next;
+        setItems(next);
+      }
     });
     const unsubscribeUpdate = cell.onPageUpdate((state) => {
       setUpdateState(state);

@@ -2,6 +2,9 @@
 
 - **闭包**：`cells/<id>/` 下的全部文件（`src/`、`docs/`、`catalog/`、`AGENTS.md`、`agent.json`、`vendor/`、`deps.json`），在浏览器 OPFS 里。
 - **记忆**：`data/`（`sessions/<id>/session.jsonl`、`sessions/current`、`run.log`、`config.json`）。
+- **会话**：header 的 `format` 是词表身份；`SESSION_FORMATS` 是已知 format 与各自允许的记录类型的唯一来源（宿主与 Worker 各持一份，测试锁定）。新会话写当前 `SESSION_FORMAT`；已知旧 format 原样读写，不迁移；`session.v1.jsonl` 原位兼容。`unreadable-format` / `unreadable-header` 的会话在列表里可见但不打开，`invalid-records`（已知 format 含词表外记录）可读但只读；当前会话读不了时新建会话，旧文件不动。追加在写入前通过该会话词表的检查。
+- **模型输入与续跑**：模型请求由日志投影：插话按被请求携带的位置进入，缺结果的工具调用补一条未知结果，未完成的草稿接续为最后一条 assistant 消息，跨模型 reasoning 丢弃；系统提示词按会话冻结。自动续跑每回合最多 2 次；reload 交接与手动继续不设上限；自动预算耗尽写 `turn/abandon {reason:"limit"}` 并留给手动继续。
+- **历史**：`cell.history(after?)` 返回 `{head, prefix, items, cursor}`；页面按游标合并尾段，切换会话时重置。会话 Worker 缓存已解析会话（路径、大小与 mtime，最近 8 个），跨 Worker 的短暂读失败会重试。
 - **会话写入**：宿主源码包含 `src/host/session-worker.js`；`SessionStore` 的读、写、列表由这个 Worker 执行（追加用独占 sync access handle，校验大小后写到末尾并 flush；读与整文件回退用 OPFS 快照）。主线程 `src/host/session-client.ts` 只做 RPC，Worker 不可用时回退旧的 Vfs 会话存储。
 - **快照**：`generations/<n>/`（`src/` 与 `AGENTS.md`，保留最近 3 代；产物没变时不写）。
 - **构建**：站点启动层用 esbuild-wasm 分别打包宿主入口 `src/host/main.ts`（`createHost(ctx)`）与页面入口 `src/ui/main.tsx`（`mount(container, cell)`）；`vendor/` 里的 react、react-dom、react-markdown、remark-gfm 预打包文件与 `deps.json` 指向的依赖 chunk（`vendor/deps/<name>.js`）作为 external 引用，跨代共用同一实例。宿主不碰 DOM，页面不导入宿主代码；两端只共享 `src/contract.ts` 的类型。

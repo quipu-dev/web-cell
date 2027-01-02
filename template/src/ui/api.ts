@@ -3,9 +3,10 @@
  * there is no HTTP transport: the host calls the page directly, and these
  * types are all that survives from the reference's `api.ts`.
  */
-import type { Item, ToolImage, UsageNumbers } from "../shell/index.js";
+import type { ToolImage, UsageNumbers } from "../shell/index.js";
+import type { HistoryDelta } from "../contract.js";
 
-export type HistoryDelta = { head: Item[]; prefix: number; items: Item[]; cursor: number };
+export type { HistoryDelta };
 
 export type ChatEvent =
   | { type: "text"; text: string }

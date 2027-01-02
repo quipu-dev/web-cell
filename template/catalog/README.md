@@ -10,3 +10,4 @@
 - `test.md`：`test` 工具的浏览器测试运行、分层与结果。
 - `config.md`：机器级 `config/` 四文件与细胞级 `config.json`、解析顺序与失败上限。
 - `read-image.md`：`read_image` 的路径规则、图片附件存储与工具消息里的图片。
+- `sessions.md`：会话格式词表、读不了与只读的会话、插话、续跑预算与历史增量。
